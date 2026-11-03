@@ -28,17 +28,33 @@ jobs:
           sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>#' $M
       - name: Force compileSdk/targetSdk 36 for every module
         run: |
-          cat >> build_app/android/build.gradle.kts <<'EOF'
-          subprojects {
-              plugins.withId("com.android.application") {
-                  extensions.configure<com.android.build.gradle.AppExtension> {
-                      compileSdkVersion(36)
-                      defaultConfig { targetSdk = 36 }
-                  }
-              }
-              plugins.withId("com.android.library") {
-                  extensions.configure<com.android.build.gradle.LibraryExtension> {
-                      compileSdkVersion(36)
+          cd build_app
+          echo "--- searching for gradle files ---"
+          find android -maxdepth 2 -iname "build.gradle*" -o -iname "settings.gradle*" | xargs -I{} echo {}
+          APP_GRADLE=$(find android/app -maxdepth 1 -iname "build.gradle*" | head -n1)
+          echo "App gradle file: $APP_GRADLE"
+          cat "$APP_GRADLE"
+          echo "--- patching ---"
+          if echo "$APP_GRADLE" | grep -q '\.kts$'; then
+            sed -i -E 's/compileSdk( |=)?\s*=?\s*flutter.compileSdkVersion/compileSdk = 36/' "$APP_GRADLE"
+            sed -i -E 's/targetSdk( |=)?\s*=?\s*flutter.targetSdkVersion/targetSdk = 36/' "$APP_GRADLE"
+            grep -q 'compileSdk = 36' "$APP_GRADLE" || sed -i '/android {/a\    compileSdk = 36' "$APP_GRADLE"
+            grep -q 'targetSdk = 36' "$APP_GRADLE" || sed -i '/defaultConfig {/a\        targetSdk = 36' "$APP_GRADLE"
+          else
+            sed -i -E 's/compileSdkVersion\s+flutter\.compileSdkVersion/compileSdkVersion 36/' "$APP_GRADLE"
+            sed -i -E 's/targetSdkVersion\s+flutter\.targetSdkVersion/targetSdkVersion 36/' "$APP_GRADLE"
+            grep -q 'compileSdkVersion 36' "$APP_GRADLE" || sed -i '/android {/a\    compileSdkVersion 36' "$APP_GRADLE"
+            grep -q 'targetSdkVersion 36' "$APP_GRADLE" || sed -i '/defaultConfig {/a\        targetSdkVersion 36' "$APP_GRADLE"
+          fi
+          echo "--- result ---"
+          cat "$APP_GRADLE"
+          echo "--- forcing compileSdk 36 for ALL modules via gradle.properties + resolution strategy ---"
+          echo "android.suppressUnsupportedCompileSdk=36" >> android/gradle.properties
+          cat >> android/build.gradle.kts <<'EOF'
+          allprojects {
+              afterEvaluate {
+                  extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.let {
+                      it.compileSdkVersion(36)
                   }
               }
           }
