@@ -26,17 +26,24 @@ jobs:
           M=build_app/android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
           sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>#' $M
-      - name: Patch compileSdk/targetSdk to 36
+      - name: Force compileSdk/targetSdk 36 for every module
         run: |
-          G=build_app/android/app/build.gradle.kts
-          if [ -f "$G" ]; then
-            sed -i 's/flutter.compileSdkVersion/36/' $G
-            sed -i 's/flutter.targetSdkVersion/36/' $G
-          else
-            G=build_app/android/app/build.gradle
-            sed -i 's/flutter.compileSdkVersion/36/' $G
-            sed -i 's/flutter.targetSdkVersion/36/' $G
-          fi
+          cat >> build_app/android/build.gradle.kts <<'EOF'
+
+subprojects {
+    plugins.withId("com.android.application") {
+        extensions.configure<com.android.build.gradle.AppExtension> {
+            compileSdkVersion(36)
+            defaultConfig { targetSdk = 36 }
+        }
+    }
+    plugins.withId("com.android.library") {
+        extensions.configure<com.android.build.gradle.LibraryExtension> {
+            compileSdkVersion(36)
+        }
+    }
+}
+EOF
       - name: Build
         working-directory: build_app
         run: |
