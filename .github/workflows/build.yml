@@ -48,17 +48,7 @@ jobs:
           fi
           echo "--- result ---"
           cat "$APP_GRADLE"
-          echo "--- forcing compileSdk 36 for ALL modules via gradle.properties + resolution strategy ---"
           echo "android.suppressUnsupportedCompileSdk=36" >> android/gradle.properties
-          cat >> android/build.gradle.kts <<'EOF'
-          allprojects {
-              afterEvaluate {
-                  extensions.findByType(com.android.build.gradle.BaseExtension::class.java)?.let {
-                      it.compileSdkVersion(36)
-                  }
-              }
-          }
-          EOF
       - name: Build
         working-directory: build_app
         run: |
