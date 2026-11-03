@@ -348,13 +348,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> pickFile() async {
-    final r = await FilePicker.platform.pickFiles(withData: true);
-    if (r == null || r.files.single.bytes == null) return;
-    var s = utf8.decode(r.files.single.bytes!, allowMalformed: true);
+    final f = await FilePicker.pickFile();
+    if (f == null) return;
+    final bytes = await f.readAsBytes();
+    var s = utf8.decode(bytes, allowMalformed: true);
     if (s.length > 30000) s = s.substring(0, 30000);
     setState(() {
       pendingFile = s;
-      pendingFileName = r.files.single.name;
+      pendingFileName = f.name;
     });
   }
 
