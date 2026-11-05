@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
@@ -63,6 +64,7 @@ class _ChatPageState extends State<ChatPage> {
   final ctrl = TextEditingController();
   final scroll = ScrollController();
   final tts = FlutterTts();
+  final player = AudioPlayer();
   final pendingImages = <String>[];
   String pendingFile = '';
   String pendingFileName = '';
@@ -260,9 +262,35 @@ class _ChatPageState extends State<ChatPage> {
         if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
       });
 
+  // The linked OMNILINK gateway (port 8787 or named OMNILINK) provides the Puter xAI voice.
+  Provider? get _omniProv {
+    for (final p in providers) {
+      if (p.url.contains(':8787') || p.name.toLowerCase().contains('omnilink')) return p;
+    }
+    return null;
+  }
+
   Future<void> speak(String t) async {
     final clean = t.replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
     await tts.stop();
+    await player.stop();
+    final o = _omniProv;
+    if (o != null) {
+      try {
+        final base = o.url.endsWith('/') ? o.url.substring(0, o.url.length - 1) : o.url;
+        final r = await http
+            .post(
+              Uri.parse('$base/audio/speech'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'},
+              body: jsonEncode({'input': clean}),
+            )
+            .timeout(const Duration(seconds: 45));
+        if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
+          await player.play(BytesSource(r.bodyBytes));
+          return;
+        }
+      } catch (_) {}
+    }
     await tts.speak(clean);
   }
 
@@ -478,7 +506,10 @@ class _ChatPageState extends State<ChatPage> {
               _save();
             },
           ),
-          IconButton(icon: const Icon(Icons.stop_circle_outlined), onPressed: () => tts.stop()),
+          IconButton(icon: const Icon(Icons.stop_circle_outlined), onPressed: () {
+            tts.stop();
+            player.stop();
+          }),
           IconButton(icon: const Icon(Icons.dns_outlined), onPressed: openProviders),
           IconButton(icon: const Icon(Icons.settings), onPressed: openSettings),
         ],
