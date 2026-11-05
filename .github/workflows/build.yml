@@ -31,8 +31,17 @@ jobs:
         working-directory: build_app
         run: |
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --build-number=${{ github.run_number }}
+      - name: Sign with the fixed key
+        run: |
+          set -e
+          test -f signing/key.properties || { echo "Run the 'Create signing key' workflow first"; exit 1; }
+          PASS=$(grep '^storePassword=' signing/key.properties | cut -d= -f2)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          cp build_app/build/app/outputs/flutter-apk/app-release.apk unsigned.apk
+          "$BT/apksigner" sign --ks signing/vorax.jks --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out vorax-signed.apk unsigned.apk
+          "$BT/apksigner" verify --print-certs vorax-signed.apk | grep -i "SHA-256"
       - uses: actions/upload-artifact@v4
         with:
           name: ai-coder-apk
-          path: build_app/build/app/outputs/flutter-apk/app-release.apk
+          path: vorax-signed.apk
