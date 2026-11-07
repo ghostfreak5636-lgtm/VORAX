@@ -51,7 +51,15 @@ class Msg {
   String role;
   String text;
   List<String> images;
+  bool cut = false;
+  String shown = '';
   Msg(this.role, this.text, [List<String>? images]) : images = images ?? [];
+}
+
+class Paste {
+  String name;
+  String text;
+  Paste(this.name, this.text);
 }
 
 class ChatPage extends StatefulWidget {
@@ -70,6 +78,11 @@ class _ChatPageState extends State<ChatPage> {
   String pendingFileName = '';
   String sys = defaultSys;
   bool autoSpeak = false, busy = false;
+  int maxTokens = 0, historyLimit = 30;
+  final pastes = <Paste>[];
+  int pasteCount = 0;
+  String prevText = '';
+  bool follow = true, showDown = false, animating = false;
   http.Client? client;
 
   List<Provider> providers = [];
@@ -88,6 +101,7 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _load();
+    scroll.addListener(_onScroll);
   }
 
   Future<void> _load() async {
@@ -109,7 +123,11 @@ class _ChatPageState extends State<ChatPage> {
                 t['title'],
                 t['providerName'],
                 (t['msgs'] as List)
-                    .map((m) => Msg(m['role'], m['text'], List<String>.from(m['images'] ?? [])))
+                    .map((m) {
+                      final x = Msg(m['role'], m['text'], List<String>.from(m['images'] ?? []));
+                      x.shown = (m['shown'] ?? '') as String;
+                      return x;
+                    })
                     .toList(),
               ))
           .toList();
@@ -121,6 +139,8 @@ class _ChatPageState extends State<ChatPage> {
     setState(() {
       sys = p.getString('sys') ?? sys;
       autoSpeak = p.getBool('speak') ?? false;
+      maxTokens = p.getInt('maxTokens') ?? 0;
+      historyLimit = p.getInt('historyLimit') ?? 30;
     });
   }
 
@@ -142,12 +162,14 @@ class _ChatPageState extends State<ChatPage> {
                   'title': t.title,
                   'providerName': t.providerName,
                   'msgs': t.msgs
-                      .map((m) => {'role': m.role, 'text': m.text, 'images': m.images})
+                      .map((m) => {'role': m.role, 'text': m.text, 'images': m.images, 'shown': m.shown})
                       .toList(),
                 })
             .toList()));
     await p.setString('activeThread', activeThread);
     await p.setString('sys', sys);
+    await p.setInt('maxTokens', maxTokens);
+    await p.setInt('historyLimit', historyLimit);
     await p.setBool('speak', autoSpeak);
   }
 
@@ -259,8 +281,65 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
+        if (follow && scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
       });
+
+  // Follow new text only while the reader is at the bottom; show an arrow when they scroll up.
+  void _onScroll() {
+    if (animating || !scroll.hasClients) return;
+    final atBottom = scroll.position.maxScrollExtent - scroll.position.pixels < 120;
+    if (follow != atBottom || showDown == atBottom) {
+      setState(() {
+        follow = atBottom;
+        showDown = !atBottom;
+      });
+    }
+  }
+
+  // A big paste turns into an attachment chip instead of flooding the message box.
+  void _onType(String v) {
+    final old = prevText;
+    prevText = v;
+    if (v.length - old.length < 1000) return;
+    var a = 0;
+    while (a < old.length && a < v.length && old[a] == v[a]) {
+      a++;
+    }
+    var b = 0;
+    while (b < old.length - a && b < v.length - a && old[old.length - 1 - b] == v[v.length - 1 - b]) {
+      b++;
+    }
+    final inserted = v.substring(a, v.length - b);
+    if (inserted.length < 1000) return;
+    pasteCount++;
+    final rest = v.substring(0, a) + v.substring(v.length - b);
+    ctrl.value = TextEditingValue(text: rest, selection: TextSelection.collapsed(offset: a));
+    prevText = rest;
+    setState(() => pastes.add(Paste('pasted_text_$pasteCount.txt', inserted)));
+  }
+
+  void _previewPaste(Paste ps) {
+    showDialog(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(ps.name),
+        content: SingleChildScrollView(child: SelectableText(ps.text)),
+        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
+      ),
+    );
+  }
+
+  void _goDown() {
+    if (!scroll.hasClients) return;
+    animating = true;
+    setState(() {
+      follow = true;
+      showDown = false;
+    });
+    scroll
+        .animateTo(scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 250), curve: Curves.easeOut)
+        .whenComplete(() => animating = false);
+  }
 
   // The linked OMNILINK gateway (port 8787 or named OMNILINK) provides the Puter xAI voice.
   Provider? get _omniProv {
@@ -305,21 +384,54 @@ class _ChatPageState extends State<ChatPage> {
     };
   }
 
-  Future<void> send() async {
-    final t = ctrl.text.trim();
-    if (busy || (t.isEmpty && pendingImages.isEmpty && pendingFile.isEmpty)) return;
+  Future<void> send() => _sendCore(ctrl.text.trim(), true);
+
+  Future<void> sendText(String t) => _sendCore(t, false);
+
+  void shorten(Msg m) {
+    final lastAssistant = msgs.lastWhere((x) => x.role == 'assistant', orElse: () => m);
+    if (identical(lastAssistant, m)) {
+      sendText('Shorten your last answer to the key points only. Keep it brief.');
+    } else {
+      sendText('Shorten this to the key points only:\n\n${m.text}');
+    }
+  }
+
+  Future<void> _sendCore(String t, bool manual) async {
+    if (busy || (t.isEmpty && (!manual || (pendingImages.isEmpty && pendingFile.isEmpty && pastes.isEmpty)))) return;
     var text = t;
-    if (pendingFile.isNotEmpty) text = '$t\n\n[Attached file: $pendingFileName]\n$pendingFile';
-    msgs.add(Msg('user', text, List.of(pendingImages)));
+    var shown = '';
+    if (manual && pendingFile.isNotEmpty) {
+      text = '$text\n\n[Attached file: $pendingFileName]\n$pendingFile';
+      shown = t + '\n\n📎 ' + pendingFileName;
+    }
+    if (manual && pastes.isNotEmpty) {
+      final labels = <String>[];
+      for (final ps in pastes) {
+        text = '$text\n\n[Pasted text: ${ps.name}]\n${ps.text}';
+        labels.add('📎 ${ps.name} (${ps.text.length} chars)');
+      }
+      final head = shown.isEmpty ? t : shown;
+      shown = head + '\n\n' + labels.join('\n');
+    }
+    final um = Msg('user', text, manual ? List.of(pendingImages) : <String>[]);
+    um.shown = shown;
+    msgs.add(um);
     final reply = Msg('assistant', '');
     msgs.add(reply);
     if (thread.title == 'New chat' && t.isNotEmpty) {
       thread.title = t.length > 30 ? '${t.substring(0, 30)}…' : t;
     }
-    ctrl.clear();
-    pendingImages.clear();
-    pendingFile = '';
-    pendingFileName = '';
+    if (manual) {
+      ctrl.clear();
+      pendingImages.clear();
+      pendingFile = '';
+      pendingFileName = '';
+      pastes.clear();
+      prevText = '';
+    }
+    follow = true;
+    showDown = false;
     setState(() => busy = true);
     _toBottom();
     final p = prov;
@@ -328,12 +440,18 @@ class _ChatPageState extends State<ChatPage> {
       final base = p.url.replaceAll(RegExp(r'/+$'), '');
       final req = http.Request('POST', Uri.parse('$base/chat/completions'));
       req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
+      var hist = msgs.where((m) => !identical(m, reply)).toList();
+      if (historyLimit > 0 && hist.length > historyLimit) hist = hist.sublist(hist.length - historyLimit);
+      while (hist.length > 1 && hist.first.role != 'user') {
+        hist = hist.sublist(1);
+      }
       req.body = jsonEncode({
         'model': p.model,
         'stream': true,
+        if (maxTokens > 0) 'max_tokens': maxTokens,
         'messages': [
           {'role': 'system', 'content': sys},
-          ...msgs.where((m) => !identical(m, reply)).map(_toApi),
+          ...hist.map(_toApi),
         ],
       });
       final res = await client!.send(req);
@@ -345,11 +463,13 @@ class _ChatPageState extends State<ChatPage> {
           final d = line.substring(5).trim();
           if (d == '[DONE]') break;
           try {
-            final delta = jsonDecode(d)['choices'][0]['delta']['content'];
+            final ch = jsonDecode(d)['choices'][0];
+            final delta = ch['delta']?['content'];
             if (delta is String) {
               setState(() => reply.text += delta);
               _toBottom();
             }
+            if (ch['finish_reason'] == 'length') reply.cut = true;
           } catch (_) {}
         }
       }
@@ -389,6 +509,8 @@ class _ChatPageState extends State<ChatPage> {
 
   void openSettings() {
     final s = TextEditingController(text: sys);
+    final mt = TextEditingController(text: maxTokens > 0 ? '$maxTokens' : '');
+    final hl = TextEditingController(text: '$historyLimit');
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -399,9 +521,27 @@ class _ChatPageState extends State<ChatPage> {
             const Text('System prompt', style: TextStyle(fontWeight: FontWeight.bold)),
             TextField(controller: s, maxLines: 6, decoration: const InputDecoration(border: OutlineInputBorder())),
             const SizedBox(height: 12),
+            const Text('Max reply length in tokens (empty = provider default)', style: TextStyle(fontWeight: FontWeight.bold)),
+            TextField(
+              controller: mt,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'e.g. 8000'),
+            ),
+            const SizedBox(height: 12),
+            const Text('Past messages to send (0 = all)', style: TextStyle(fontWeight: FontWeight.bold)),
+            TextField(
+              controller: hl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 12),
             FilledButton(
               onPressed: () async {
-                setState(() => sys = s.text);
+                setState(() {
+                  sys = s.text;
+                  maxTokens = (int.tryParse(mt.text.trim()) ?? 0).clamp(0, 200000).toInt();
+                  historyLimit = (int.tryParse(hl.text.trim()) ?? 30).clamp(0, 500).toInt();
+                });
                 await _save();
                 if (mounted) Navigator.pop(context);
               },
@@ -415,6 +555,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget bubble(Msg m) {
     final me = m.role == 'user';
+    final shownText = m.shown.isNotEmpty ? m.shown : m.text;
     return Align(
       alignment: me ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
@@ -427,7 +568,7 @@ class _ChatPageState extends State<ChatPage> {
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (m.images.isNotEmpty) Text('[${m.images.length} image(s) attached]', style: const TextStyle(fontStyle: FontStyle.italic)),
-          MarkdownBody(data: m.text.isEmpty ? '...' : m.text, selectable: true),
+          MarkdownBody(data: shownText.isEmpty ? '...' : shownText, selectable: true),
           if (!me && m.text.isNotEmpty)
             Row(mainAxisSize: MainAxisSize.min, children: [
               IconButton(
@@ -435,6 +576,17 @@ class _ChatPageState extends State<ChatPage> {
                 onPressed: () => Clipboard.setData(ClipboardData(text: m.text)),
               ),
               IconButton(icon: const Icon(Icons.volume_up, size: 18), onPressed: () => speak(m.text)),
+              IconButton(
+                icon: const Icon(Icons.compress, size: 18),
+                tooltip: 'Shorten',
+                onPressed: busy ? null : () => shorten(m),
+              ),
+              if (m.cut)
+                TextButton.icon(
+                  icon: const Icon(Icons.fast_forward, size: 18),
+                  label: const Text('Continue'),
+                  onPressed: busy ? null : () => sendText('Continue exactly where you stopped.'),
+                ),
             ]),
         ]),
       ),
@@ -517,20 +669,38 @@ class _ChatPageState extends State<ChatPage> {
       body: SafeArea(
         child: Column(children: [
           Expanded(
-            child: ListView.builder(
-              controller: scroll,
-              itemCount: msgs.length,
-              itemBuilder: (_, i) => bubble(msgs[i]),
-            ),
+            child: Stack(children: [
+              ListView.builder(
+                controller: scroll,
+                itemCount: msgs.length,
+                itemBuilder: (_, i) => bubble(msgs[i]),
+              ),
+              if (showDown)
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  child: FloatingActionButton.small(
+                    heroTag: 'scrollDown',
+                    onPressed: _goDown,
+                    child: const Icon(Icons.arrow_downward),
+                  ),
+                ),
+            ]),
           ),
-          if (pendingImages.isNotEmpty || pendingFile.isNotEmpty)
+          if (pendingImages.isNotEmpty || pendingFile.isNotEmpty || pastes.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(children: [
+              child: Wrap(spacing: 6, runSpacing: 4, children: [
                 if (pendingImages.isNotEmpty) Chip(label: Text('${pendingImages.length} image(s)'), onDeleted: () => setState(pendingImages.clear)),
-                const SizedBox(width: 6),
                 if (pendingFile.isNotEmpty)
                   Chip(label: Text(pendingFileName), onDeleted: () => setState(() => pendingFile = '')),
+                for (final ps in pastes)
+                  InputChip(
+                    avatar: const Icon(Icons.description_outlined, size: 18),
+                    label: Text('${ps.name} (${ps.text.length} chars)'),
+                    onPressed: () => _previewPaste(ps),
+                    onDeleted: () => setState(() => pastes.remove(ps)),
+                  ),
               ]),
             ),
           Row(children: [
@@ -545,6 +715,7 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: TextField(
                 controller: ctrl,
+                onChanged: _onType,
                 minLines: 1,
                 maxLines: 5,
                 decoration: const InputDecoration(hintText: 'Message...', border: InputBorder.none),
