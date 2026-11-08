@@ -39,6 +39,24 @@ jobs:
           done
           grep -n "SYSTEM_ALERT_WINDOW\|OverlayService" $M
 
+      - name: Add OMNILINK engine (one app)
+        run: |
+          set -e
+          test -f native.zip || { echo "native.zip is missing from the repo"; exit 1; }
+          rm -rf native && unzip -q -o native.zip -d native
+          A=build_app/android/app/src/main
+          mkdir -p $A/kotlin/app/omnilink $A/assets
+          cp native/omnilink/*.kt $A/kotlin/app/omnilink/
+          cp native/assets/index.html $A/assets/index.html
+          MA=$(find $A -name MainActivity.kt | head -1)
+          echo "replacing $MA"
+          cp native/MainActivity.kt "$MA"
+          M=$A/AndroidManifest.xml
+          sed -i 's#<application#<application android:usesCleartextTraffic="true"#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n    <application#' $M
+          sed -i 's#</application>#<activity android:name="app.omnilink.DashboardActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/><service android:name="app.omnilink.GatewayService" android:exported="false" android:stopWithTask="false"/><receiver android:name="app.omnilink.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n    </application>#' $M
+          cat $M
+
       - name: Build
         working-directory: build_app
         run: |
