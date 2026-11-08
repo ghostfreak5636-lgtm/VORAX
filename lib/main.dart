@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' as io;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,6 +70,136 @@ Future<String> runPhone(Omni o, Map<String, dynamic> call) async {
     return r.body.length > 1200 ? r.body.substring(0, 1200) : r.body;
   } catch (e) {
     return '{"success":false,"error":"$e"}';
+  }
+}
+
+
+// ---------------------------------------------------------------- file tools (folders and files in /storage/emulated/0/VORAX)
+const filesRoot = '/storage/emulated/0/VORAX';
+
+const fileNote = '\n\nYou can create folders and files on the user\'s phone, inside the VORAX folder. To act, write these markers on their own lines (paths are relative, never start with /):\n'
+    '@@@mkdir folder/sub\n'
+    '@@@file folder/main.py\n<the complete file content exactly as it should be saved>\n@@@end\n'
+    '@@@append folder/notes.txt\n<text to add at the end>\n@@@end\n'
+    '@@@read folder/main.py\n'
+    '@@@list folder\n'
+    '@@@delete folder/old.txt\n'
+    'Only use markers when the user asks you to create, save, read, list or delete files. Never put the code anywhere except between the markers, and keep your chat reply to one short sentence.';
+
+final fileBlockRx = RegExp(r'@@@(file|append)[^\n]*\n[\s\S]*?(@@@end|$)');
+
+class FileOp {
+  final String kind, path, body;
+  FileOp(this.kind, this.path, [this.body = '']);
+}
+
+class FileParse {
+  final List<FileOp> ops;
+  final String rest;
+  FileParse(this.ops, this.rest);
+}
+
+FileParse parseFileOps(String t) {
+  final ops = <FileOp>[];
+  final keep = <String>[];
+  final lines = t.split('\n');
+  final head = RegExp(r'^@@@(\w+)[ \t]+(.+)$');
+  var i = 0;
+  while (i < lines.length) {
+    final m = head.firstMatch(lines[i].trim());
+    if (m == null) {
+      keep.add(lines[i]);
+      i++;
+      continue;
+    }
+    final kind = m.group(1)!;
+    final path = m.group(2)!.trim();
+    if (kind == 'file' || kind == 'append') {
+      final body = <String>[];
+      i++;
+      while (i < lines.length && lines[i].trim() != '@@@end') {
+        body.add(lines[i]);
+        i++;
+      }
+      i++;
+      if (body.isNotEmpty && body.first.trim().startsWith('```')) body.removeAt(0);
+      while (body.isNotEmpty && body.last.trim().isEmpty) {
+        body.removeLast();
+      }
+      if (body.isNotEmpty && body.last.trim() == '```') body.removeLast();
+      ops.add(FileOp(kind, path, body.join('\n')));
+    } else if (kind == 'mkdir' || kind == 'read' || kind == 'list' || kind == 'delete') {
+      ops.add(FileOp(kind, path));
+      i++;
+    } else {
+      keep.add(lines[i]);
+      i++;
+    }
+  }
+  return FileParse(ops, keep.join('\n').trim());
+}
+
+// Keeps every file inside the VORAX folder: no "..", no absolute paths.
+String? safePath(String p) {
+  var s = p.trim().replaceAll('\\', '/');
+  while (s.startsWith('/')) {
+    s = s.substring(1);
+  }
+  if (s.startsWith('VORAX/')) s = s.substring(6);
+  final parts = s.split('/').where((e) => e.isNotEmpty && e != '.').toList();
+  if (parts.any((e) => e == '..')) return null;
+  return parts.isEmpty ? filesRoot : '$filesRoot/${parts.join('/')}';
+}
+
+Future<String> runFileOp(FileOp o) async {
+  final path = safePath(o.path);
+  if (path == null) return '${o.kind} ${o.path}: refused (the path must stay inside the VORAX folder)';
+  try {
+    switch (o.kind) {
+      case 'mkdir':
+        await io.Directory(path).create(recursive: true);
+        return 'created folder ${o.path}';
+      case 'file':
+      case 'append':
+        if (path == filesRoot) return '${o.kind}: refused (no file name)';
+        final f = io.File(path);
+        await f.parent.create(recursive: true);
+        final verb = o.kind == 'file' ? 'saved' : 'appended to';
+        if (o.kind == 'file') {
+          await f.writeAsString(o.body);
+        } else {
+          await f.writeAsString(o.body, mode: io.FileMode.append);
+        }
+        return '$verb ${o.path} (${o.body.split('\n').length} lines)';
+      case 'read':
+        final txt = await io.File(path).readAsString();
+        final cut = txt.length > 6000 ? '${txt.substring(0, 6000)}\n...(cut)' : txt;
+        return 'content of ${o.path}:\n$cut';
+      case 'list':
+        final d = io.Directory(path);
+        if (!await d.exists()) return '${o.path}: folder not found';
+        final names = <String>[];
+        await for (final e in d.list()) {
+          names.add('${e is io.Directory ? '[dir] ' : ''}${e.path.split('/').last}');
+        }
+        names.sort();
+        return 'in /${o.path}: ${names.isEmpty ? '(empty)' : names.join(', ')}';
+      case 'delete':
+        if (path == filesRoot) return 'delete: refused';
+        final kind = await io.FileSystemEntity.type(path);
+        if (kind == io.FileSystemEntityType.directory) {
+          await io.Directory(path).delete(recursive: true);
+        } else if (kind == io.FileSystemEntityType.file) {
+          await io.File(path).delete();
+        } else {
+          return '${o.path}: not found';
+        }
+        return 'deleted ${o.path}';
+      default:
+        return 'unknown file action ${o.kind}';
+    }
+  } catch (e) {
+    return '${o.kind} ${o.path}: failed ($e)';
   }
 }
 
@@ -326,8 +457,8 @@ class _ChatPageState extends State<ChatPage> {
   int pasteCount = 0;
   String prevText = '';
   bool follow = true, showDown = false, animating = false;
-  bool phoneTools = false, bubbleOn = false;
-  int phoneDepth = 0;
+  bool phoneTools = false, bubbleOn = false, fileTools = false;
+  int phoneDepth = 0, fileDepth = 0;
   http.Client? client;
 
   List<Provider> providers = [];
@@ -387,6 +518,7 @@ class _ChatPageState extends State<ChatPage> {
       maxTokens = p.getInt('maxTokens') ?? 0;
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
+      fileTools = p.getBool('fileTools') ?? false;
     });
   }
 
@@ -596,7 +728,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> speak(String t) async {
-    final clean = t.replaceAll(phoneRx, ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
+    final clean = t.replaceAll(phoneRx, ' ').replaceAll(fileBlockRx, ' ').replaceAll(RegExp(r'^@@@.*$', multiLine: true), ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
     await tts.stop();
     await player.stop();
     final o = _omniProv;
@@ -696,7 +828,7 @@ class _ChatPageState extends State<ChatPage> {
         'stream': true,
         if (maxTokens > 0) 'max_tokens': maxTokens,
         'messages': [
-          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '')},
+          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '')},
           ...hist.map(_toApi),
         ],
       });
@@ -728,6 +860,7 @@ class _ChatPageState extends State<ChatPage> {
       _save();
       if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
       if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
+      if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
     }
   }
 
@@ -767,6 +900,66 @@ class _ChatPageState extends State<ChatPage> {
     phoneDepth++;
     if (phoneDepth <= 3 && mounted) {
       await _sendCore('[phone results]\n${lines.join('\n')}', false, '📱 phone result');
+    }
+  }
+
+  Future<bool> _confirmFile(String question) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Allow file action?'),
+        content: Text(question),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  Future<bool> _storageOk() async {
+    try {
+      const ch = MethodChannel('vorax/native');
+      final ok = await ch.invokeMethod<bool>('storageReady') ?? false;
+      if (ok) return true;
+      await ch.invokeMethod('askStorage');
+      return false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // If the AI wrote folder/file markers, do them in the VORAX folder. Only reads, lists and problems go back to the AI.
+  Future<void> _afterFiles(Msg reply, bool manual) async {
+    if (manual) fileDepth = 0;
+    if (!fileTools) return;
+    final parsed = parseFileOps(reply.text);
+    if (parsed.ops.isEmpty) return;
+    if (!await _storageOk()) {
+      if (mounted) {
+        setState(() => reply.text = '${parsed.rest}\n\n📁 I need file access first. Allow it on the page that just opened, then ask me again.'.trim());
+      }
+      return;
+    }
+    final lines = <String>[];
+    var needsAnswer = false;
+    for (final o in parsed.ops.take(12)) {
+      if (o.kind == 'delete' && !await _confirmFile('Delete ${o.path}?')) {
+        lines.add('delete ${o.path}: the user declined');
+        needsAnswer = true;
+        continue;
+      }
+      final r = await runFileOp(o);
+      lines.add(r);
+      if (o.kind == 'read' || o.kind == 'list' || r.contains('failed (') || r.contains('refused')) needsAnswer = true;
+    }
+    final summary = lines.map((l) => '📁 ${l.split('\n').first}').join('\n');
+    if (mounted) setState(() => reply.text = '${parsed.rest}\n\n$summary'.trim());
+    _save();
+    fileDepth++;
+    if (needsAnswer && fileDepth <= 3 && mounted) {
+      await _sendCore('[file results]\n${lines.join('\n')}', false, '📁 file result');
     }
   }
 
@@ -813,6 +1006,17 @@ class _ChatPageState extends State<ChatPage> {
                 final p = await SharedPreferences.getInstance();
                 await p.setBool('phoneTools', v);
                 setState(() => phoneTools = v);
+                setD(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text('File tools'),
+              subtitle: const Text('The AI can create folders and files in the VORAX folder on your phone'),
+              value: fileTools,
+              onChanged: (v) async {
+                final p = await SharedPreferences.getInstance();
+                await p.setBool('fileTools', v);
+                setState(() => fileTools = v);
                 setD(() {});
               },
             ),
