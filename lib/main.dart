@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,248 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() => runApp(const App());
+
+// ---------------------------------------------------------------- phone control (through OMNILINK + Brahma)
+const phoneSafe = {
+  'get_device_info',
+  'get_battery',
+  'flashlight_on',
+  'flashlight_off',
+  'launch_app',
+  'open_url',
+  'volume_get',
+  'volume_set',
+};
+
+const phoneNote = '\n\nYou can control the user\'s phone through the Brahma app. To act, put a fenced block in your reply exactly like this:\n'
+    '```phone\n{"action":"flashlight_on","parameters":{}}\n```\n'
+    'Actions: get_battery, get_device_info, flashlight_on, flashlight_off, launch_app {"package":"com.whatsapp"}, open_url {"url":"https://..."}, '
+    'volume_get, volume_set {"value":50}, file_list {"path":"downloads"}, ui_dump, ui_tap {"x":0,"y":0}, ui_type {"text":"..."}. '
+    'Use at most two actions per reply, then wait for the [phone results] message and answer briefly. Act only when the user asks for something on the phone.';
+
+final phoneRx = RegExp(r'```phone\s*([\s\S]*?)```');
+
+class Omni {
+  final String base, key;
+  Omni(this.base, this.key);
+}
+
+Omni? omniFrom(List<Provider> ps) {
+  for (final p in ps) {
+    if (p.url.contains(':8787') || p.name.toLowerCase().contains('omnilink')) {
+      return Omni(p.url.replaceAll(RegExp(r'/+$'), ''), p.key);
+    }
+  }
+  return null;
+}
+
+List<Map<String, dynamic>> parsePhoneCalls(String t) {
+  final out = <Map<String, dynamic>>[];
+  for (final m in phoneRx.allMatches(t)) {
+    try {
+      final j = jsonDecode(m.group(1)!.trim());
+      if (j is Map && j['action'] is String) out.add(Map<String, dynamic>.from(j));
+    } catch (_) {}
+  }
+  return out;
+}
+
+Future<String> runPhone(Omni o, Map<String, dynamic> call) async {
+  try {
+    final r = await http
+        .post(
+          Uri.parse('${o.base}/brahma/execute'),
+          headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'},
+          body: jsonEncode({'action': call['action'], 'parameters': call['parameters'] ?? {}}),
+        )
+        .timeout(const Duration(seconds: 35));
+    return r.body.length > 1200 ? r.body.substring(0, 1200) : r.body;
+  } catch (e) {
+    return '{"success":false,"error":"$e"}';
+  }
+}
+
+// ---------------------------------------------------------------- floating bubble (runs over other apps)
+@pragma('vm:entry-point')
+void overlayMain() {
+  runApp(const MaterialApp(
+    debugShowCheckedModeBanner: false,
+    home: Material(color: Colors.transparent, child: BubbleUi()),
+  ));
+}
+
+class BubbleUi extends StatefulWidget {
+  const BubbleUi({super.key});
+  @override
+  State<BubbleUi> createState() => _BubbleUiState();
+}
+
+class _BubbleUiState extends State<BubbleUi> {
+  bool open = false, busy = false;
+  final ctrl = TextEditingController();
+  final scroll = ScrollController();
+  final log = <List<String>>[];
+
+  Future<void> _open(bool v) async {
+    setState(() => open = v);
+    if (v) {
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.focusPointer);
+      await FlutterOverlayWindow.resizeOverlay(330, 460);
+    } else {
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.defaultFlag);
+      await FlutterOverlayWindow.resizeOverlay(80, 80);
+    }
+  }
+
+  void _down() => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
+      });
+
+  Future<String> _ask(Omni o, bool phone, List<Map<String, String>> hist) async {
+    final r = await http
+        .post(
+          Uri.parse('${o.base}/chat/completions'),
+          headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'},
+          body: jsonEncode({
+            'model': 'auto',
+            'messages': [
+              {
+                'role': 'system',
+                'content': 'You are VORAX, a brief helpful assistant. Keep answers short. Reply in the language the user writes in.' +
+                    (phone ? phoneNote : ''),
+              },
+              ...hist,
+            ],
+          }),
+        )
+        .timeout(const Duration(seconds: 90));
+    if (r.statusCode != 200) return 'Error ${r.statusCode}';
+    final j = jsonDecode(utf8.decode(r.bodyBytes));
+    return (j['choices'][0]['message']['content'] ?? '').toString();
+  }
+
+  Future<void> _send() async {
+    final t = ctrl.text.trim();
+    if (t.isEmpty || busy) return;
+    ctrl.clear();
+    setState(() {
+      log.add(['user', t]);
+      busy = true;
+    });
+    _down();
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      final provs = (jsonDecode(p.getString('providers') ?? '[]') as List).map((e) => Provider.fromJson(e)).toList();
+      final o = omniFrom(provs);
+      if (o == null) throw 'Link OMNILINK in the VORAX app first';
+      final phone = p.getBool('phoneTools') ?? false;
+      for (var round = 0; round < 3; round++) {
+        final recent = log.length > 8 ? log.sublist(log.length - 8) : log;
+        final hist = recent.map((m) => {'role': m[0] == 'assistant' ? 'assistant' : 'user', 'content': m[1]}).toList();
+        final reply = await _ask(o, phone, hist);
+        final calls = phone ? parsePhoneCalls(reply) : <Map<String, dynamic>>[];
+        final shown = reply.replaceAll(phoneRx, '').trim();
+        setState(() => log.add(['assistant', shown.isEmpty ? '📱 …' : shown]));
+        _down();
+        if (calls.isEmpty) break;
+        final lines = <String>[];
+        for (final c in calls.take(2)) {
+          final a = c['action'] as String;
+          if (!phoneSafe.contains(a)) {
+            lines.add('$a: not allowed from the bubble, ask in the VORAX app');
+            continue;
+          }
+          lines.add('$a: ${await runPhone(o, c)}');
+        }
+        setState(() => log.add(['sys', '[phone results]\n${lines.join('\n')}']));
+        _down();
+      }
+    } catch (e) {
+      setState(() => log.add(['assistant', 'Error: $e']));
+    }
+    if (mounted) setState(() => busy = false);
+    _down();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!open) {
+      return Center(
+        child: GestureDetector(
+          onTap: () => _open(true),
+          child: Container(
+            width: 64,
+            height: 64,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(colors: [Colors.cyanAccent, Colors.purpleAccent]),
+              boxShadow: [BoxShadow(blurRadius: 8, color: Colors.black54)],
+            ),
+            child: const Icon(Icons.bolt, color: Colors.black, size: 34),
+          ),
+        ),
+      );
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xF2101018),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0x9940E0FF)),
+      ),
+      padding: const EdgeInsets.all(8),
+      child: Column(children: [
+        Row(children: [
+          const SizedBox(width: 6),
+          const Expanded(child: Text('VORAX', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.remove, color: Colors.white),
+            onPressed: () => _open(false),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close, color: Colors.white),
+            onPressed: () => FlutterOverlayWindow.closeOverlay(),
+          ),
+        ]),
+        Expanded(
+          child: ListView(controller: scroll, children: [
+            for (final m in log)
+              Align(
+                alignment: m[0] == 'user' ? Alignment.centerRight : Alignment.centerLeft,
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 3),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: m[0] == 'user' ? Colors.indigo.shade700 : Colors.grey.shade900,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(m[1], style: const TextStyle(color: Colors.white, fontSize: 13)),
+                ),
+              ),
+            if (busy) const Padding(padding: EdgeInsets.all(6), child: Text('…', style: TextStyle(color: Colors.white54))),
+          ]),
+        ),
+        Row(children: [
+          Expanded(
+            child: TextField(
+              controller: ctrl,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                hintText: 'Ask VORAX',
+                hintStyle: TextStyle(color: Colors.white38),
+                isDense: true,
+              ),
+              onSubmitted: (_) => _send(),
+            ),
+          ),
+          IconButton(icon: const Icon(Icons.send, color: Colors.cyanAccent), onPressed: _send),
+        ]),
+      ]),
+    );
+  }
+}
 
 const defaultSys =
     'You are an expert coding assistant. Write complete, working, well-structured code in fenced code blocks. '
@@ -83,6 +326,8 @@ class _ChatPageState extends State<ChatPage> {
   int pasteCount = 0;
   String prevText = '';
   bool follow = true, showDown = false, animating = false;
+  bool phoneTools = false, bubbleOn = false;
+  int phoneDepth = 0;
   http.Client? client;
 
   List<Provider> providers = [];
@@ -141,6 +386,7 @@ class _ChatPageState extends State<ChatPage> {
       autoSpeak = p.getBool('speak') ?? false;
       maxTokens = p.getInt('maxTokens') ?? 0;
       historyLimit = p.getInt('historyLimit') ?? 30;
+      phoneTools = p.getBool('phoneTools') ?? false;
     });
   }
 
@@ -350,7 +596,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> speak(String t) async {
-    final clean = t.replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
+    final clean = t.replaceAll(phoneRx, ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
     await tts.stop();
     await player.stop();
     final o = _omniProv;
@@ -397,7 +643,7 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  Future<void> _sendCore(String t, bool manual) async {
+  Future<void> _sendCore(String t, bool manual, [String label = '']) async {
     if (busy || (t.isEmpty && (!manual || (pendingImages.isEmpty && pendingFile.isEmpty && pastes.isEmpty)))) return;
     var text = t;
     var shown = '';
@@ -415,7 +661,7 @@ class _ChatPageState extends State<ChatPage> {
       shown = head + '\n\n' + labels.join('\n');
     }
     final um = Msg('user', text, manual ? List.of(pendingImages) : <String>[]);
-    um.shown = shown;
+    um.shown = label.isNotEmpty ? label : shown;
     msgs.add(um);
     final reply = Msg('assistant', '');
     msgs.add(reply);
@@ -450,7 +696,7 @@ class _ChatPageState extends State<ChatPage> {
         'stream': true,
         if (maxTokens > 0) 'max_tokens': maxTokens,
         'messages': [
-          {'role': 'system', 'content': sys},
+          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '')},
           ...hist.map(_toApi),
         ],
       });
@@ -481,7 +727,103 @@ class _ChatPageState extends State<ChatPage> {
       if (mounted) setState(() => busy = false);
       _save();
       if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
+      if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
     }
+  }
+
+  Future<bool> _confirmPhone(String action, dynamic params) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Allow phone action?'),
+        content: Text('$action\n${jsonEncode(params ?? {})}'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  // If the AI asked for phone actions, run them through OMNILINK + Brahma and tell the AI what happened.
+  Future<void> _afterReply(Msg reply, bool manual) async {
+    if (manual) phoneDepth = 0;
+    if (!phoneTools) return;
+    final calls = parsePhoneCalls(reply.text);
+    final o = omniFrom(providers);
+    if (calls.isEmpty || o == null) return;
+    final lines = <String>[];
+    for (final c in calls.take(2)) {
+      final a = c['action'] as String;
+      if (!phoneSafe.contains(a) && !await _confirmPhone(a, c['parameters'])) {
+        lines.add('$a: the user declined');
+        continue;
+      }
+      lines.add('$a: ${await runPhone(o, c)}');
+    }
+    if (mounted) setState(() => reply.text = '📱 ${calls.take(2).map((c) => c['action']).join(', ')}');
+    _save();
+    phoneDepth++;
+    if (phoneDepth <= 3 && mounted) {
+      await _sendCore('[phone results]\n${lines.join('\n')}', false, '📱 phone result');
+    }
+  }
+
+  Future<void> toggleBubble(bool on) async {
+    if (!on) {
+      await FlutterOverlayWindow.closeOverlay();
+      setState(() => bubbleOn = false);
+      return;
+    }
+    var ok = await FlutterOverlayWindow.isPermissionGranted();
+    if (!ok) ok = (await FlutterOverlayWindow.requestPermission()) ?? false;
+    if (!ok) return;
+    await FlutterOverlayWindow.showOverlay(
+      enableDrag: true,
+      overlayTitle: 'VORAX',
+      overlayContent: 'Bubble is on',
+      flag: OverlayFlag.defaultFlag,
+      positionGravity: PositionGravity.auto,
+      height: 80,
+      width: 80,
+      startPosition: OverlayPosition(0, 300),
+    );
+    setState(() => bubbleOn = true);
+  }
+
+  Future<void> openPhoneMenu() async {
+    await showDialog(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          title: const Text('Phone & bubble'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            SwitchListTile(
+              title: const Text('Phone control'),
+              subtitle: const Text('The AI can act on your phone through OMNILINK and Brahma'),
+              value: phoneTools,
+              onChanged: (v) async {
+                final p = await SharedPreferences.getInstance();
+                await p.setBool('phoneTools', v);
+                setState(() => phoneTools = v);
+                setD(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text('Floating bubble'),
+              subtitle: const Text('A bubble over other apps. Tap it to chat.'),
+              value: bubbleOn,
+              onChanged: (v) async {
+                await toggleBubble(v);
+                setD(() {});
+              },
+            ),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
+        ),
+      ),
+    );
   }
 
   void stop() {
@@ -664,6 +1006,7 @@ class _ChatPageState extends State<ChatPage> {
           }),
           IconButton(icon: const Icon(Icons.dns_outlined), onPressed: openProviders),
           IconButton(icon: const Icon(Icons.settings), onPressed: openSettings),
+          IconButton(icon: const Icon(Icons.bubble_chart), onPressed: openPhoneMenu),
         ],
       ),
       body: SafeArea(
