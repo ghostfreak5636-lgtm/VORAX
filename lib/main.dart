@@ -97,10 +97,10 @@ class _BubbleUiState extends State<BubbleUi> {
     setState(() => open = v);
     if (v) {
       await FlutterOverlayWindow.updateFlag(OverlayFlag.focusPointer);
-      await FlutterOverlayWindow.resizeOverlay(330, 460);
+      await FlutterOverlayWindow.resizeOverlay(330, 460, false);
     } else {
       await FlutterOverlayWindow.updateFlag(OverlayFlag.defaultFlag);
-      await FlutterOverlayWindow.resizeOverlay(80, 80);
+      await FlutterOverlayWindow.resizeOverlay(80, 80, true);
     }
   }
 
