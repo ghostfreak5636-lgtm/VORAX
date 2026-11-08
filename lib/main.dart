@@ -770,6 +770,12 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _native(String method) async {
+    try {
+      await const MethodChannel('vorax/native').invokeMethod(method);
+    } catch (_) {}
+  }
+
   Future<void> toggleBubble(bool on) async {
     if (!on) {
       await FlutterOverlayWindow.closeOverlay();
@@ -798,7 +804,7 @@ class _ChatPageState extends State<ChatPage> {
       builder: (c) => StatefulBuilder(
         builder: (c, setD) => AlertDialog(
           title: const Text('Phone & bubble'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
+          content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
             SwitchListTile(
               title: const Text('Phone control'),
               subtitle: const Text('The AI can act on your phone through OMNILINK and Brahma'),
@@ -819,7 +825,19 @@ class _ChatPageState extends State<ChatPage> {
                 setD(() {});
               },
             ),
-          ]),
+            ListTile(
+              leading: const Icon(Icons.dashboard),
+              title: const Text('OMNILINK dashboard'),
+              subtitle: const Text('API keys, linked AIs, Brahma'),
+              onTap: () => _native('openDashboard'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.battery_saver),
+              title: const Text('Keep running settings'),
+              subtitle: const Text('Battery and app launch'),
+              onTap: () => _native('keepAlive'),
+            ),
+          ])),
           actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close'))],
         ),
       ),
