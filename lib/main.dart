@@ -395,14 +395,48 @@ const presets = <String, List<String>>{
   'Rewind': ['https://api.rewind.ai/v1', 'qwen/qwen3.5-9b'],
   'OpenRouter': ['https://openrouter.ai/api/v1', 'openrouter/auto'],
   'OpenAI': ['https://api.openai.com/v1', 'gpt-4o'],
+  'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-2.5-flash'],
+  'OpenRouter free vision': ['https://openrouter.ai/api/v1', 'qwen/qwen2.5-vl-32b-instruct:free'],
+  'Mistral': ['https://api.mistral.ai/v1', 'mistral-small-latest'],
 };
 
+// Providers whose preset name or model string are known to accept image input.
+// Used to decide fallback order and whether old images must be stripped before sending.
+bool _looksVisionCapable(String name, String model) {
+  final n = name.toLowerCase(), m = model.toLowerCase();
+  return n.contains('vision') ||
+      n.contains('gemini') ||
+      m.contains('vl') ||
+      m.contains('vision') ||
+      m.contains('gemini') ||
+      m.contains('gpt-4o') ||
+      m.contains('pixtral') ||
+      m.contains('mistral-small');
+}
+
+// "control": 'ai' = app may silently pick/retry this provider in fallback; 'ask' = app asks the user first.
 class Provider {
-  String name, url, key, model;
-  Provider(this.name, this.url, this.key, this.model);
-  Map<String, dynamic> toJson() => {'name': name, 'url': url, 'key': key, 'model': model};
-  factory Provider.fromJson(Map<String, dynamic> j) =>
-      Provider(j['name'], j['url'], j['key'], j['model']);
+  String name, url, key, model, control;
+  bool visionCapable;
+  DateTime? cooldownUntil;
+  Provider(this.name, this.url, this.key, this.model, {this.control = 'ai', this.visionCapable = false});
+  Map<String, dynamic> toJson() =>
+      {'name': name, 'url': url, 'key': key, 'model': model, 'control': control, 'vision': visionCapable};
+  factory Provider.fromJson(Map<String, dynamic> j) => Provider(
+        j['name'],
+        j['url'],
+        j['key'],
+        j['model'],
+        control: j['control'] ?? 'ai',
+        visionCapable: j['vision'] ?? false,
+      );
+  bool get onCooldown => cooldownUntil != null && DateTime.now().isBefore(cooldownUntil!);
+}
+
+class _Verdict {
+  final String message;
+  final int? cooldownSecs;
+  _Verdict(this.message, {this.cooldownSecs});
 }
 
 class Thread {
@@ -741,6 +775,25 @@ class _ChatPageState extends State<ChatPage> {
                         decoration: const InputDecoration(labelText: 'Model'),
                         onChanged: (v) => pr.model = v,
                       ),
+                      Row(children: [
+                        const Text('Who is in control:', style: TextStyle(fontSize: 12)),
+                        const SizedBox(width: 8),
+                        DropdownButton<String>(
+                          value: pr.control,
+                          items: const [
+                            DropdownMenuItem(value: 'ai', child: Text('The AI')),
+                            DropdownMenuItem(value: 'ask', child: Text('Ask me')),
+                          ],
+                          onChanged: (v) => setSheet(() => pr.control = v ?? 'ai'),
+                        ),
+                      ]),
+                      Row(children: [
+                        const Text('Accepts images:', style: TextStyle(fontSize: 12)),
+                        Checkbox(
+                          value: pr.visionCapable || _looksVisionCapable(pr.name, pr.model),
+                          onChanged: (v) => setSheet(() => pr.visionCapable = v ?? false),
+                        ),
+                      ]),
                     ]),
                   ),
                 ),
@@ -857,8 +910,12 @@ class _ChatPageState extends State<ChatPage> {
     await tts.speak(clean);
   }
 
-  Map<String, dynamic> _toApi(Msg m) {
-    if (m.images.isEmpty) return {'role': m.role, 'content': m.text};
+  // keepImages: false flattens this message to plain text (old turns, or any model that can't take images).
+  Map<String, dynamic> _toApi(Msg m, {bool keepImages = true}) {
+    if (m.images.isEmpty || !keepImages) {
+      final suffix = (m.images.isNotEmpty && !keepImages) ? ' [image]' * m.images.length : '';
+      return {'role': m.role, 'content': m.text + suffix};
+    }
     return {
       'role': m.role,
       'content': [
@@ -866,6 +923,49 @@ class _ChatPageState extends State<ChatPage> {
         for (final i in m.images) {'type': 'image_url', 'image_url': {'url': i}},
       ]
     };
+  }
+
+  // Builds the message list for one specific provider: last few turns only, current-message images
+  // kept solely if that provider can take images, every older image turned into "[image]" text.
+  List<Map<String, dynamic>> _buildMessages(Provider p, List<Msg> hist, Msg currentUser) {
+    const keep = 6;
+    var trimmed = hist.length > keep ? hist.sublist(hist.length - keep) : hist;
+    while (trimmed.length > 1 && trimmed.first.role != 'user') {
+      trimmed = trimmed.sublist(1);
+    }
+    final canVision = p.visionCapable || _looksVisionCapable(p.name, p.model);
+    return [
+      for (final m in trimmed) _toApi(m, keepImages: canVision && identical(m, currentUser)),
+    ];
+  }
+
+  // Classifies a failed response so the fallback loop knows whether to retry elsewhere,
+  // cool the provider down, or that nothing will help (bad request we can't fix by switching).
+  _Verdict _classify(int status, String body, Provider p) {
+    if (status == 429) {
+      final m = RegExp(r'"retry-after"\s*:\s*"?(\d+)').firstMatch(body.toLowerCase());
+      final secs = m != null ? int.tryParse(m.group(1)!) ?? 20 : 20;
+      return _Verdict('Rate limited — cooling down ${p.name} for ${secs}s', cooldownSecs: secs);
+    }
+    if (status == 413 || body.contains('Request too large') || body.contains('too large')) {
+      return _Verdict('Request too large for ${p.name}');
+    }
+    if (status == 402 || body.contains('requires more credits') || body.contains('insufficient')) {
+      return _Verdict('${p.name} needs more credits/cheaper model');
+    }
+    if (status == 404) {
+      return _Verdict('${p.name}: model or endpoint not found — check the model name');
+    }
+    if (status == 400 && (body.contains('must be a string') || body.contains('Too many images'))) {
+      return _Verdict('${p.name} can\'t handle this message shape (images/format)');
+    }
+    if (status == 400) {
+      return _Verdict('${p.name}: bad request — ${body.length > 120 ? body.substring(0, 120) : body}');
+    }
+    if (status == 401 || status == 403) {
+      return _Verdict('${p.name}: auth failed — check its API key');
+    }
+    return _Verdict('${p.name}: error $status');
   }
 
   Future<void> send() => _sendCore(ctrl.text.trim(), true);
@@ -885,14 +985,21 @@ class _ChatPageState extends State<ChatPage> {
     if (busy || (t.isEmpty && (!manual || (pendingImages.isEmpty && pendingFile.isEmpty && pastes.isEmpty)))) return;
     var text = t;
     var shown = '';
+    const chunkLimit = 12000; // chars; keeps a single pasted/attached file from blowing a model's request-size limit
     if (manual && pendingFile.isNotEmpty) {
-      text = '$text\n\n[Attached file: $pendingFileName]\n$pendingFile';
+      final body = pendingFile.length > chunkLimit
+          ? '${pendingFile.substring(0, chunkLimit)}\n\n[...truncated, ${pendingFile.length - chunkLimit} more characters omitted — ask to see more if needed]'
+          : pendingFile;
+      text = '$text\n\n[Attached file: $pendingFileName]\n$body';
       shown = t + '\n\n📎 ' + pendingFileName;
     }
     if (manual && pastes.isNotEmpty) {
       final labels = <String>[];
       for (final ps in pastes) {
-        text = '$text\n\n[Pasted text: ${ps.name}]\n${ps.text}';
+        final body = ps.text.length > chunkLimit
+            ? '${ps.text.substring(0, chunkLimit)}\n\n[...truncated, ${ps.text.length - chunkLimit} more characters omitted]'
+            : ps.text;
+        text = '$text\n\n[Pasted text: ${ps.name}]\n$body';
         labels.add('📎 ${ps.name} (${ps.text.length} chars)');
       }
       final head = shown.isEmpty ? t : shown;
@@ -918,30 +1025,64 @@ class _ChatPageState extends State<ChatPage> {
     showDown = false;
     setState(() => busy = true);
     _toBottom();
-    final p = prov;
-    try {
-      client = http.Client();
-      final base = p.url.replaceAll(RegExp(r'/+$'), '');
-      final req = http.Request('POST', Uri.parse('$base/chat/completions'));
-      req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
-      var hist = msgs.where((m) => !identical(m, reply)).toList();
-      if (historyLimit > 0 && hist.length > historyLimit) hist = hist.sublist(hist.length - historyLimit);
-      while (hist.length > 1 && hist.first.role != 'user') {
-        hist = hist.sublist(1);
-      }
-      req.body = jsonEncode({
-        'model': p.model,
-        'stream': true,
-        if (maxTokens > 0) 'max_tokens': maxTokens,
-        'messages': [
-          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + memoryNote},
-          ...hist.map(_toApi),
-        ],
+
+    final hasImages = um.images.isNotEmpty;
+    // Try the active provider first, then every other eligible one, in order.
+    // "Eligible" = not on cooldown, and if the message has images, prefer vision-capable providers first.
+    var candidates = [prov, ...providers.where((x) => x.name != prov.name)];
+    candidates = candidates.where((x) => !x.onCooldown).toList();
+    if (hasImages) {
+      candidates.sort((a, b) {
+        final av = a.visionCapable || _looksVisionCapable(a.name, a.model);
+        final bv = b.visionCapable || _looksVisionCapable(b.name, b.model);
+        return (bv ? 1 : 0) - (av ? 1 : 0);
       });
-      final res = await client!.send(req);
-      if (res.statusCode != 200) {
-        reply.text = 'Error ${res.statusCode}: ${await res.stream.bytesToString()}';
-      } else {
+    }
+
+    final errors = <String>[];
+    var hist = msgs.where((m) => !identical(m, reply)).toList();
+    var succeeded = false;
+
+    for (final p in candidates) {
+      if (p.control == 'ask') {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: Text('Use ${p.name}?'),
+            content: const Text('This provider is set to "ask me" before use.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Skip')),
+              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Use it')),
+            ],
+          ),
+        );
+        if (ok != true) continue;
+      }
+      try {
+        client = http.Client();
+        final base = p.url.replaceAll(RegExp(r'/+$'), '');
+        final req = http.Request('POST', Uri.parse('$base/chat/completions'));
+        req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
+        req.body = jsonEncode({
+          'model': p.model,
+          'stream': true,
+          'max_tokens': maxTokens > 0 ? maxTokens : 3000,
+          'messages': [
+            {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + memoryNote},
+            ..._buildMessages(p, hist, um),
+          ],
+        });
+        final res = await client!.send(req);
+        if (res.statusCode != 200) {
+          final body = await res.stream.bytesToString();
+          final v = _classify(res.statusCode, body, p);
+          errors.add(v.message);
+          if (v.cooldownSecs != null) p.cooldownUntil = DateTime.now().add(Duration(seconds: v.cooldownSecs!));
+          client?.close();
+          client = null;
+          continue; // try next provider
+        }
+        thread.providerName = p.name;
         await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
@@ -956,20 +1097,28 @@ class _ChatPageState extends State<ChatPage> {
             if (ch['finish_reason'] == 'length') reply.cut = true;
           } catch (_) {}
         }
+        succeeded = true;
+        break;
+      } catch (e) {
+        errors.add('${p.name}: $e');
+        client?.close();
+        client = null;
       }
-    } catch (e) {
-      if (reply.text.isEmpty) reply.text = 'Error: $e';
-    } finally {
-      client?.close();
-      client = null;
-      if (mounted) setState(() => busy = false);
-      _save();
-      if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
-      if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
-      if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
-      if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
-        _updateMemory(t, reply.text);
-      }
+    }
+    if (!succeeded && reply.text.isEmpty) {
+      reply.text = errors.isEmpty
+          ? 'No providers available — add or enable one in Providers.'
+          : 'All providers failed:\n${errors.map((x) => '• $x').join('\n')}';
+    }
+    client?.close();
+    client = null;
+    if (mounted) setState(() => busy = false);
+    _save();
+    if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
+    if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
+    if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
+    if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
+      _updateMemory(t, reply.text);
     }
   }
 
