@@ -451,6 +451,8 @@ class _ChatPageState extends State<ChatPage> {
   String pendingFile = '';
   String pendingFileName = '';
   String sys = defaultSys;
+  String memoryNotes = '';
+  bool memoryOn = true;
   bool autoSpeak = false, busy = false;
   int maxTokens = 0, historyLimit = 30;
   final pastes = <Paste>[];
@@ -519,6 +521,8 @@ class _ChatPageState extends State<ChatPage> {
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
       fileTools = p.getBool('fileTools') ?? false;
+      memoryNotes = p.getString('memoryNotes') ?? '';
+      memoryOn = p.getBool('memoryOn') ?? true;
     });
   }
 
@@ -549,6 +553,108 @@ class _ChatPageState extends State<ChatPage> {
     await p.setInt('maxTokens', maxTokens);
     await p.setInt('historyLimit', historyLimit);
     await p.setBool('speak', autoSpeak);
+    await p.setString('memoryNotes', memoryNotes);
+    await p.setBool('memoryOn', memoryOn);
+  }
+
+  String get memoryNote => (!memoryOn || memoryNotes.trim().isEmpty)
+      ? ''
+      : '\n\n--- Things you remember about this user from past conversations ---\n$memoryNotes\n--- end memory ---\nUse these naturally only when relevant; do not recite them unprompted.';
+
+  // Best-effort: ask the active provider to fold the latest exchange into the saved notes.
+  // Never touches phone/file tool state and never blocks or interrupts the chat on failure.
+  Future<void> _updateMemory(String userText, String replyText) async {
+    if (!memoryOn) return;
+    final p = prov;
+    if (p.key.isEmpty) return;
+    try {
+      final base = p.url.replaceAll(RegExp(r'/+$'), '');
+      final res = await http.post(
+        Uri.parse('$base/chat/completions'),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'},
+        body: jsonEncode({
+          'model': p.model,
+          'stream': false,
+          'messages': [
+            {
+              'role': 'system',
+              'content':
+                  'You extract durable facts worth remembering long-term about the user (name, preferences, ongoing projects, decisions, recurring context). '
+                  'Given the existing memory notes and a new exchange, return the UPDATED full memory notes as a short bullet list in plain text. '
+                  'Keep it under 1500 characters. Only include facts actually stated by the user. If nothing new or durable was said, return the notes unchanged. '
+                  'Return ONLY the bullet list, nothing else.'
+            },
+            {
+              'role': 'user',
+              'content':
+                  'EXISTING NOTES:\n${memoryNotes.isEmpty ? "(none yet)" : memoryNotes}\n\nNEW EXCHANGE:\nUser: $userText\nAssistant: ${replyText.length > 2000 ? replyText.substring(0, 2000) : replyText}'
+            },
+          ],
+        }),
+      ).timeout(const Duration(seconds: 30));
+      if (res.statusCode == 200) {
+        final content = jsonDecode(res.body)['choices'][0]['message']['content'];
+        if (content is String && content.trim().isNotEmpty) {
+          memoryNotes = content.trim();
+          if (memoryNotes.length > 4000) memoryNotes = memoryNotes.substring(0, 4000);
+          await _save();
+        }
+      }
+    } catch (_) {
+      // best-effort only; never interrupt the chat over this
+    }
+  }
+
+  void openMemory() {
+    final c = TextEditingController(text: memoryNotes);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(ctx).viewInsets.bottom + 16),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                const Text('Memory notes', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                Row(children: [
+                  const Text('On', style: TextStyle(fontSize: 12)),
+                  Switch(
+                    value: memoryOn,
+                    onChanged: (v) {
+                      setState(() => memoryOn = v);
+                      setSheet(() {});
+                      _save();
+                    },
+                  ),
+                ]),
+              ]),
+              const Text(
+                'The AI quietly adds to this after conversations and reads it at the start of every chat. Edit or clear anything you want.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              const SizedBox(height: 8),
+              TextField(controller: c, maxLines: 10, decoration: const InputDecoration(border: OutlineInputBorder())),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(child: OutlinedButton(onPressed: () => c.clear(), child: const Text('Clear'))),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () async {
+                      setState(() => memoryNotes = c.text.trim());
+                      await _save();
+                      if (mounted) Navigator.pop(context);
+                    },
+                    child: const Text('Save'),
+                  ),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   void newChat() {
@@ -828,7 +934,7 @@ class _ChatPageState extends State<ChatPage> {
         'stream': true,
         if (maxTokens > 0) 'max_tokens': maxTokens,
         'messages': [
-          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '')},
+          {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + memoryNote},
           ...hist.map(_toApi),
         ],
       });
@@ -861,6 +967,9 @@ class _ChatPageState extends State<ChatPage> {
       if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
       if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
       if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
+      if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
+        _updateMemory(t, reply.text);
+      }
     }
   }
 
@@ -1227,6 +1336,10 @@ class _ChatPageState extends State<ChatPage> {
             player.stop();
           }),
           IconButton(icon: const Icon(Icons.dns_outlined), onPressed: openProviders),
+          IconButton(
+            icon: Icon(memoryOn ? Icons.psychology : Icons.psychology_outlined),
+            onPressed: openMemory,
+          ),
           IconButton(icon: const Icon(Icons.settings), onPressed: openSettings),
           IconButton(icon: const Icon(Icons.bubble_chart), onPressed: openPhoneMenu),
         ],
