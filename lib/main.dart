@@ -74,6 +74,74 @@ Future<String> runPhone(Omni o, Map<String, dynamic> call) async {
 }
 
 
+// ---------------------------------------------------------------- team of AIs (agents behind OMNILINK)
+const agentNote = '\n\nYou are Vision, the hub of the user\'s team of AIs: JARVIS (general assistant, makes pictures), FRIDAY (finance), ULTRON (defense and security, Hacker News) and any others the user adds. You are connected to them through OMNILINK. To act, put a fenced block in your reply exactly like this:\n'
+    '```agent\n{"action":"recall","agent":"jarvis"}\n```\n'
+    'Actions: list (see which agents exist), recall {"agent":"jarvis"} (read what that AI remembers: its recent conversations, including its own app), ask {"agent":"ultron","message":"..."} (send it a question; it answers in its own voice). '
+    'Use at most three actions per reply, then wait for the [agent results] message and answer the user from it. '
+    'Use them whenever the user asks about the team, an agent, what an AI has been doing or remembers, or wants something from one of them. '
+    'Never invent what an agent said or remembers: if a result is empty or an error, say so.';
+
+final agentRx = RegExp(r'```agent\s*([\s\S]*?)```');
+
+List<Map<String, dynamic>> parseAgentCalls(String t) {
+  final out = <Map<String, dynamic>>[];
+  for (final m in agentRx.allMatches(t)) {
+    try {
+      final j = jsonDecode(m.group(1)!.trim());
+      if (j is Map && j['action'] is String) out.add(Map<String, dynamic>.from(j));
+    } catch (_) {}
+  }
+  return out;
+}
+
+Future<String> runAgent(Omni o, Map<String, dynamic> call) async {
+  final h = {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'};
+  final act = call['action'];
+  final a = (call['agent'] ?? '').toString().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
+  try {
+    if (act == 'list') {
+      final r = await http.get(Uri.parse('${o.base}/agents'), headers: h).timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) return 'error ${r.statusCode}';
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final ids = ((j['data'] ?? []) as List).map((e) => e['id'].toString()).toList();
+      return ids.isEmpty ? 'no agents yet' : ids.join(', ');
+    }
+    if (act == 'recall') {
+      if (a.isEmpty) return 'error: which agent?';
+      final r = await http.get(Uri.parse('${o.base}/agents/$a/recall'), headers: h).timeout(const Duration(seconds: 20));
+      if (r.statusCode != 200) return 'error ${r.statusCode} (does that agent exist? try list)';
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final lines = ((j['lines'] ?? []) as List).map((e) => e.toString()).toList();
+      if (lines.isEmpty) return 'nothing remembered yet (or its own app is not running)';
+      final s = lines.join('\n');
+      return s.length > 3500 ? s.substring(s.length - 3500) : s;
+    }
+    if (act == 'ask') {
+      final msg = (call['message'] ?? '').toString().trim();
+      if (a.isEmpty || msg.isEmpty) return 'error: an agent and a message are needed';
+      final r = await http
+          .post(
+            Uri.parse('${o.base}/agents/$a/chat/completions'),
+            headers: h,
+            body: jsonEncode({
+              'messages': [
+                {'role': 'user', 'content': msg},
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 100));
+      if (r.statusCode != 200) return 'error ${r.statusCode} (does that agent exist? try list)';
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final c = (j['choices'][0]['message']['content'] ?? '').toString();
+      return c.length > 3000 ? c.substring(0, 3000) : c;
+    }
+    return 'unknown action';
+  } catch (e) {
+    return 'error: $e';
+  }
+}
+
 // ---------------------------------------------------------------- file tools (folders and files in /storage/emulated/0/VORAX)
 const filesRoot = '/storage/emulated/0/VORAX';
 
@@ -239,7 +307,7 @@ class _BubbleUiState extends State<BubbleUi> {
         if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
       });
 
-  Future<String> _ask(Omni o, bool phone, List<Map<String, String>> hist) async {
+  Future<String> _ask(Omni o, bool phone, bool agents, List<Map<String, String>> hist) async {
     final r = await http
         .post(
           Uri.parse('${o.base}/chat/completions'),
@@ -249,8 +317,9 @@ class _BubbleUiState extends State<BubbleUi> {
             'messages': [
               {
                 'role': 'system',
-                'content': 'You are VORAX, a brief helpful assistant. Keep answers short. Reply in the language the user writes in.' +
-                    (phone ? phoneNote : ''),
+                'content': 'You are Vision, a brief helpful assistant and the hub of the user\'s team of AIs. Keep answers short. Reply in the language the user writes in.' +
+                    (phone ? phoneNote : '') +
+                    (agents ? agentNote : ''),
               },
               ...hist,
             ],
@@ -276,28 +345,40 @@ class _BubbleUiState extends State<BubbleUi> {
       await p.reload();
       final provs = (jsonDecode(p.getString('providers') ?? '[]') as List).map((e) => Provider.fromJson(e)).toList();
       final o = omniFrom(provs);
-      if (o == null) throw 'Link OMNILINK in the VORAX app first';
+      if (o == null) throw 'Link OMNILINK in the Vision app first';
       final phone = p.getBool('phoneTools') ?? false;
+      final agentsOn = p.getBool('agentTools') ?? true;
       for (var round = 0; round < 3; round++) {
         final recent = log.length > 8 ? log.sublist(log.length - 8) : log;
         final hist = recent.map((m) => {'role': m[0] == 'assistant' ? 'assistant' : 'user', 'content': m[1]}).toList();
-        final reply = await _ask(o, phone, hist);
+        final reply = await _ask(o, phone, agentsOn, hist);
         final calls = phone ? parsePhoneCalls(reply) : <Map<String, dynamic>>[];
-        final shown = reply.replaceAll(phoneRx, '').trim();
-        setState(() => log.add(['assistant', shown.isEmpty ? '📱 …' : shown]));
+        final aCalls = agentsOn ? parseAgentCalls(reply) : <Map<String, dynamic>>[];
+        final shown = reply.replaceAll(phoneRx, '').replaceAll(agentRx, '').trim();
+        setState(() => log.add(['assistant', shown.isEmpty ? (aCalls.isNotEmpty ? '🤝 …' : '📱 …') : shown]));
         _down();
-        if (calls.isEmpty) break;
+        if (calls.isEmpty && aCalls.isEmpty) break;
         final lines = <String>[];
         for (final c in calls.take(2)) {
           final a = c['action'] as String;
           if (!phoneSafe.contains(a)) {
-            lines.add('$a: not allowed from the bubble, ask in the VORAX app');
+            lines.add('$a: not allowed from the bubble, ask in the Vision app');
             continue;
           }
           lines.add('$a: ${await runPhone(o, c)}');
         }
-        setState(() => log.add(['sys', '[phone results]\n${lines.join('\n')}']));
-        _down();
+        if (lines.isNotEmpty) {
+          setState(() => log.add(['sys', '[phone results]\n${lines.join('\n')}']));
+          _down();
+        }
+        if (aCalls.isNotEmpty) {
+          final al = <String>[];
+          for (final c in aCalls.take(3)) {
+            al.add('${c['action']} ${c['agent'] ?? ''}: ${await runAgent(o, c)}');
+          }
+          setState(() => log.add(['sys', '[agent results]\n${al.join('\n\n')}']));
+          _down();
+        }
       }
     } catch (e) {
       setState(() => log.add(['assistant', 'Error: $e']));
@@ -335,7 +416,7 @@ class _BubbleUiState extends State<BubbleUi> {
       child: Column(children: [
         Row(children: [
           const SizedBox(width: 6),
-          const Expanded(child: Text('VORAX', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+          const Expanded(child: Text('Vision', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
           IconButton(
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.remove, color: Colors.white),
@@ -371,7 +452,7 @@ class _BubbleUiState extends State<BubbleUi> {
               controller: ctrl,
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(
-                hintText: 'Ask VORAX',
+                hintText: 'Ask Vision',
                 hintStyle: TextStyle(color: Colors.white38),
                 isDense: true,
               ),
@@ -386,7 +467,7 @@ class _BubbleUiState extends State<BubbleUi> {
 }
 
 const defaultSys =
-    'You are an expert coding assistant. Write complete, working, well-structured code in fenced code blocks. '
+    'You are Vision, an expert coding assistant and the hub of the user\'s team of AIs. Write complete, working, well-structured code in fenced code blocks. '
     'Explain briefly and clearly. When given screenshots or files, read them carefully and use them. '
     'Always answer in the language the user writes in.';
 
@@ -493,8 +574,8 @@ class _ChatPageState extends State<ChatPage> {
   int pasteCount = 0;
   String prevText = '';
   bool follow = true, showDown = false, animating = false;
-  bool phoneTools = false, bubbleOn = false, fileTools = false;
-  int phoneDepth = 0, fileDepth = 0;
+  bool phoneTools = false, bubbleOn = false, fileTools = false, agentTools = true;
+  int phoneDepth = 0, fileDepth = 0, agentDepth = 0;
   http.Client? client;
 
   List<Provider> providers = [];
@@ -555,6 +636,7 @@ class _ChatPageState extends State<ChatPage> {
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
       fileTools = p.getBool('fileTools') ?? false;
+      agentTools = p.getBool('agentTools') ?? true;
       memoryNotes = p.getString('memoryNotes') ?? '';
       memoryOn = p.getBool('memoryOn') ?? true;
     });
@@ -1068,7 +1150,7 @@ class _ChatPageState extends State<ChatPage> {
           'stream': true,
           'max_tokens': maxTokens > 0 ? maxTokens : 3000,
           'messages': [
-            {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + memoryNote},
+            {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + memoryNote},
             ..._buildMessages(p, hist, um),
           ],
         });
@@ -1117,6 +1199,7 @@ class _ChatPageState extends State<ChatPage> {
     if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
     if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
+    if (!reply.text.startsWith('Error')) _afterAgents(reply, manual);
     if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
       _updateMemory(t, reply.text);
     }
@@ -1158,6 +1241,27 @@ class _ChatPageState extends State<ChatPage> {
     phoneDepth++;
     if (phoneDepth <= 3 && mounted) {
       await _sendCore('[phone results]\n${lines.join('\n')}', false, '📱 phone result');
+    }
+  }
+
+  // If Vision asked his team (list / recall / ask), do it through OMNILINK and give him the answers.
+  Future<void> _afterAgents(Msg reply, bool manual) async {
+    if (manual) agentDepth = 0;
+    if (!agentTools) return;
+    final calls = parseAgentCalls(reply.text);
+    final o = omniFrom(providers);
+    if (calls.isEmpty || o == null) return;
+    final lines = <String>[];
+    for (final c in calls.take(3)) {
+      lines.add('${c['action']} ${c['agent'] ?? ''}: ${await runAgent(o, c)}');
+    }
+    final rest = reply.text.replaceAll(agentRx, '').trim();
+    final summary = calls.take(3).map((c) => '🤝 ${c['action']} ${c['agent'] ?? ''}'.trim()).join(', ');
+    if (mounted) setState(() => reply.text = rest.isEmpty ? summary : '$rest\n\n$summary');
+    _save();
+    agentDepth++;
+    if (agentDepth <= 3 && mounted) {
+      await _sendCore('[agent results]\n${lines.join('\n\n')}', false, '🤝 agent results');
     }
   }
 
@@ -1238,7 +1342,7 @@ class _ChatPageState extends State<ChatPage> {
     if (!ok) return;
     await FlutterOverlayWindow.showOverlay(
       enableDrag: true,
-      overlayTitle: 'VORAX',
+      overlayTitle: 'Vision',
       overlayContent: 'Bubble is on',
       flag: OverlayFlag.defaultFlag,
       positionGravity: PositionGravity.auto,
@@ -1275,6 +1379,17 @@ class _ChatPageState extends State<ChatPage> {
                 final p = await SharedPreferences.getInstance();
                 await p.setBool('fileTools', v);
                 setState(() => fileTools = v);
+                setD(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text('Team access'),
+              subtitle: const Text('Vision can look at JARVIS, FRIDAY, ULTRON and the other agents and ask them things'),
+              value: agentTools,
+              onChanged: (v) async {
+                final p = await SharedPreferences.getInstance();
+                await p.setBool('agentTools', v);
+                setState(() => agentTools = v);
                 setD(() {});
               },
             ),
