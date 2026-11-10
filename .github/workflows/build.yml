@@ -53,6 +53,7 @@ jobs:
           cp native/MainActivity.kt "$MA"
           M=$A/AndroidManifest.xml
           sed -i 's#<application#<application android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true"#' $M
+          sed -i 's#android:label="[^"]*"#android:label="Vision"#' $M
           sed -i 's#<application#<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n    <application#' $M
           sed -i 's#</application>#<activity android:name="app.omnilink.DashboardActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/><service android:name="app.omnilink.GatewayService" android:exported="false" android:stopWithTask="false"/><receiver android:name="app.omnilink.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n    </application>#' $M
           cat $M
