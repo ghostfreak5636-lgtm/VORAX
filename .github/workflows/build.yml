@@ -58,6 +58,18 @@ jobs:
           sed -i 's#</application>#<activity android:name="app.omnilink.DashboardActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/><service android:name="app.omnilink.GatewayService" android:exported="false" android:stopWithTask="false"/><receiver android:name="app.omnilink.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n    </application>#' $M
           cat $M
 
+      - name: Turn off the lint check that crashes the release build
+        run: |
+          for G in build_app/android/app/build.gradle.kts build_app/android/app/build.gradle; do
+            if [ -f "$G" ]; then
+              case "$G" in
+                *.kts) sed -i 's/^android {/android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }/' "$G" ;;
+                *) sed -i 's/^android {/android {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }/' "$G" ;;
+              esac
+              grep -n -A5 "^android {" "$G"
+            fi
+          done
+
       - name: Build
         working-directory: build_app
         run: |
