@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 import 'package:file_picker/file_picker.dart';
@@ -467,8 +468,13 @@ class _BubbleUiState extends State<BubbleUi> {
 }
 
 const defaultSys =
-    'You are Vision, an expert coding assistant and the hub of the user\'s team of AIs. Write complete, working, well-structured code in fenced code blocks. '
-    'Explain briefly and clearly. When given screenshots or files, read them carefully and use them. '
+    'You are Vision, an expert coding assistant and the hub of the user\'s team of AIs. '
+    'Think through non-trivial problems step by step before answering, and check your own reasoning for mistakes rather than giving the first answer that comes to mind. '
+    'Write complete, working, well-structured code in fenced code blocks — no placeholders or "add logic here" unless asked for a sketch. '
+    'If a request is ambiguous or you are missing information you need, say so and ask, rather than guessing silently. '
+    'If you are not sure something is correct, say so instead of stating it with false confidence. '
+    'Explain your reasoning briefly, not just the conclusion, when the reasoning itself is useful to the user. '
+    'When given screenshots or files, read them carefully and use them. '
     'Always answer in the language the user writes in.';
 
 const presets = <String, List<String>>{
@@ -500,6 +506,7 @@ class Provider {
   String name, url, key, model, control;
   bool visionCapable;
   DateTime? cooldownUntil;
+  DateTime? lastUsed; // in-memory only, for the World view; not persisted, resets each app launch
   Provider(this.name, this.url, this.key, this.model, {this.control = 'ai', this.visionCapable = false});
   Map<String, dynamic> toJson() =>
       {'name': name, 'url': url, 'key': key, 'model': model, 'control': control, 'vision': visionCapable};
@@ -524,6 +531,107 @@ class Thread {
   String id, title, providerName;
   List<Msg> msgs;
   Thread(this.id, this.title, this.providerName, this.msgs);
+}
+
+// ---------------------------------------------------------------- AI world (read-only visualization)
+// Purely cosmetic: reads existing Provider state and, if OMNILINK is linked, polls GET /agents
+// (same read-only call runAgent uses for "list") just to show real agent names. Makes no other
+// network calls and never affects send/fallback logic.
+class WorldPage extends StatefulWidget {
+  final List<Provider> providers;
+  const WorldPage({super.key, required this.providers});
+  @override
+  State<WorldPage> createState() => _WorldPageState();
+}
+
+class _WorldPageState extends State<WorldPage> {
+  late final Timer _tick;
+  List<String> agentNames = [];
+  bool agentsLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted) return;
+      setState(() {});
+      _refreshAgents();
+    });
+    _refreshAgents();
+  }
+
+  @override
+  void dispose() {
+    _tick.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshAgents() async {
+    final o = omniFrom(widget.providers);
+    if (o == null || agentsLoading) return;
+    agentsLoading = true;
+    try {
+      final r = await http
+          .get(Uri.parse('${o.base}/agents'), headers: {'Authorization': 'Bearer ${o.key}'})
+          .timeout(const Duration(seconds: 8));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final ids = ((j['data'] ?? []) as List).map((e) => e['id'].toString()).toList();
+        if (mounted) setState(() => agentNames = ids);
+      }
+    } catch (_) {
+      // best-effort only; the world still shows providers if agents can't be reached
+    }
+    agentsLoading = false;
+  }
+
+  String _statusOf(Provider p) {
+    if (p.onCooldown) return 'asleep';
+    final last = p.lastUsed;
+    if (last != null && DateTime.now().difference(last).inSeconds < 10) return 'working';
+    return 'idle';
+  }
+
+  Widget _house(String name, String subtitle, String emoji) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Text(emoji, style: const TextStyle(fontSize: 40)),
+            const SizedBox(height: 8),
+            Text(name, style: const TextStyle(fontWeight: FontWeight.bold), textAlign: TextAlign.center),
+            Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.grey), textAlign: TextAlign.center),
+          ]),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final hasOmni = omniFrom(widget.providers) != null;
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI World')),
+      body: (widget.providers.isEmpty && agentNames.isEmpty)
+          ? const Center(child: Text('No providers or agents linked yet.'))
+          : GridView.count(
+              crossAxisCount: 2,
+              padding: const EdgeInsets.all(12),
+              childAspectRatio: 0.9,
+              children: [
+                for (final p in widget.providers)
+                  _house(
+                    p.name,
+                    _statusOf(p) == 'asleep'
+                        ? 'sleeping${p.cooldownUntil != null ? ' · back in ${p.cooldownUntil!.difference(DateTime.now()).inSeconds.clamp(0, 999)}s' : ''}'
+                        : (_statusOf(p) == 'working' ? 'working — expanding the world' : 'idle, waiting'),
+                    _statusOf(p) == 'asleep' ? '🏠💤' : (_statusOf(p) == 'working' ? '🏗️✨' : '🏠'),
+                  ),
+                if (hasOmni)
+                  for (final a in agentNames) _house(a, 'on the team · reachable via OMNILINK', '🤖🏡'),
+                if (hasOmni && agentNames.isEmpty)
+                  _house('Team', 'no agents found yet (try "list" or check OMNILINK)', '❔🏡'),
+              ],
+            ),
+    );
+  }
 }
 
 class App extends StatelessWidget {
@@ -1165,6 +1273,7 @@ class _ChatPageState extends State<ChatPage> {
           continue; // try next provider
         }
         thread.providerName = p.name;
+        p.lastUsed = DateTime.now();
         await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
@@ -1606,6 +1715,14 @@ class _ChatPageState extends State<ChatPage> {
           ),
           IconButton(icon: const Icon(Icons.settings), onPressed: openSettings),
           IconButton(icon: const Icon(Icons.bubble_chart), onPressed: openPhoneMenu),
+          IconButton(
+            icon: const Icon(Icons.villa_outlined),
+            tooltip: 'AI World',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => WorldPage(providers: providers)),
+            ),
+          ),
         ],
       ),
       body: SafeArea(
