@@ -648,6 +648,8 @@ class _ChatPageState extends State<ChatPage> {
   String memoryNotes = '';
   bool memoryOn = true;
   bool autoSpeak = false, busy = false;
+  String ttsEngine = '', ttsVoiceName = '', ttsVoiceLocale = '';
+  double ttsRate = 0.5, ttsPitch = 1.0;
   int maxTokens = 0, historyLimit = 30;
   final pastes = <Paste>[];
   int pasteCount = 0;
@@ -706,6 +708,11 @@ class _ChatPageState extends State<ChatPage> {
     setState(() {
       sys = p.getString('sys') ?? sys;
       autoSpeak = p.getBool('speak') ?? false;
+      ttsEngine = p.getString('ttsEngine') ?? '';
+      ttsVoiceName = p.getString('ttsVoiceName') ?? '';
+      ttsVoiceLocale = p.getString('ttsVoiceLocale') ?? '';
+      ttsRate = p.getDouble('ttsRate') ?? 0.5;
+      ttsPitch = p.getDouble('ttsPitch') ?? 1.0;
       maxTokens = p.getInt('maxTokens') ?? 0;
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
@@ -715,6 +722,7 @@ class _ChatPageState extends State<ChatPage> {
       memoryOn = p.getBool('memoryOn') ?? true;
     });
     _syncOnDevice();
+    _applyVoice();
   }
 
   // The on-device models are served by the gateway inside this app. Add it as a provider (once) and keep its key current,
@@ -775,6 +783,11 @@ class _ChatPageState extends State<ChatPage> {
     await p.setInt('maxTokens', maxTokens);
     await p.setInt('historyLimit', historyLimit);
     await p.setBool('speak', autoSpeak);
+    await p.setString('ttsEngine', ttsEngine);
+    await p.setString('ttsVoiceName', ttsVoiceName);
+    await p.setString('ttsVoiceLocale', ttsVoiceLocale);
+    await p.setDouble('ttsRate', ttsRate);
+    await p.setDouble('ttsPitch', ttsPitch);
     await p.setString('memoryNotes', memoryNotes);
     await p.setBool('memoryOn', memoryOn);
   }
@@ -1088,24 +1101,7 @@ class _ChatPageState extends State<ChatPage> {
     final clean = t.replaceAll(phoneRx, ' ').replaceAll(fileBlockRx, ' ').replaceAll(RegExp(r'^@@@.*$', multiLine: true), ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
     await tts.stop();
     await player.stop();
-    final o = _omniProv;
-    if (o != null) {
-      try {
-        final base = o.url.endsWith('/') ? o.url.substring(0, o.url.length - 1) : o.url;
-        final r = await http
-            .post(
-              Uri.parse('$base/audio/speech'),
-              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'},
-              body: jsonEncode({'input': clean}),
-            )
-            .timeout(const Duration(seconds: 45));
-        if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
-          await player.play(BytesSource(r.bodyBytes));
-          return;
-        }
-      } catch (_) {}
-    }
-    await tts.speak(clean);
+    await tts.speak(clean.length > 3500 ? clean.substring(0, 3500) : clean);
   }
 
   // keepImages: false flattens this message to plain text (old turns, or any model that can't take images).
@@ -1597,6 +1593,149 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  Future<void> _applyVoice() async {
+    try {
+      if (ttsEngine.isNotEmpty) await tts.setEngine(ttsEngine);
+      if (ttsVoiceName.isNotEmpty) await tts.setVoice({'name': ttsVoiceName, 'locale': ttsVoiceLocale});
+      await tts.setSpeechRate(ttsRate);
+      await tts.setPitch(ttsPitch);
+    } catch (_) {}
+  }
+
+  Future<void> _pickVoice(StateSetter setSheet) async {
+    List<Map<String, String>> voices = [];
+    try {
+      final raw = await tts.getVoices;
+      for (final v in (raw as List)) {
+        final m = Map<String, dynamic>.from(v as Map);
+        voices.add({'name': (m['name'] ?? '').toString(), 'locale': (m['locale'] ?? '').toString()});
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    if (voices.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This phone did not list any voices. Install or update "Speech Services by Google" in the Play Store.')));
+      return;
+    }
+    // English first, then the rest; network voices (better quality, need internet) before offline ones
+    int rank(Map<String, String> v) => (v['locale']!.toLowerCase().startsWith('en') ? 0 : 10) + (v['name']!.contains('network') ? 0 : 1);
+    voices.sort((a, b) => rank(a) != rank(b) ? rank(a) - rank(b) : a['name']!.compareTo(b['name']!));
+    final chosen = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('Choose a voice'),
+        children: [
+          SizedBox(
+            width: double.maxFinite,
+            height: MediaQuery.of(context).size.height * 0.6,
+            child: ListView(children: [
+              for (final v in voices)
+                ListTile(
+                  dense: true,
+                  selected: v['name'] == ttsVoiceName,
+                  title: Text(v['name']!),
+                  subtitle: Text('${v['locale']}${v['name']!.contains('network') ? ' · online, higher quality' : ' · works offline'}'),
+                  onTap: () => Navigator.pop(c, v),
+                ),
+            ]),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null) return;
+    ttsVoiceName = chosen['name']!;
+    ttsVoiceLocale = chosen['locale']!;
+    await _applyVoice();
+    await _save();
+    setSheet(() {});
+    speak('Hello, this is how I sound now.');
+  }
+
+  void openVoice() async {
+    List<String> engines = [];
+    try {
+      engines = ((await tts.getEngines) as List).map((e) => e.toString()).toList();
+    } catch (_) {}
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Voice', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Read every reply aloud'),
+                value: autoSpeak,
+                onChanged: (v) {
+                  setState(() => autoSpeak = v);
+                  setSheet(() {});
+                  _save();
+                },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Voice'),
+                subtitle: Text(ttsVoiceName.isEmpty ? 'Phone default' : ttsVoiceName),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _pickVoice(setSheet),
+              ),
+              if (engines.length > 1)
+                DropdownButton<String>(
+                  isExpanded: true,
+                  value: engines.contains(ttsEngine) ? ttsEngine : null,
+                  hint: const Text('Speech engine (phone default)'),
+                  items: [for (final e in engines) DropdownMenuItem(value: e, child: Text(e, overflow: TextOverflow.ellipsis))],
+                  onChanged: (v) async {
+                    ttsEngine = v ?? '';
+                    ttsVoiceName = '';
+                    ttsVoiceLocale = '';
+                    await _applyVoice();
+                    await _save();
+                    setSheet(() {});
+                  },
+                ),
+              Text('Speed: ${(ttsRate * 2).toStringAsFixed(1)}x', style: const TextStyle(fontSize: 13)),
+              Slider(
+                value: ttsRate,
+                min: 0.2,
+                max: 0.9,
+                onChanged: (v) => setSheet(() => ttsRate = v),
+                onChangeEnd: (_) async {
+                  await _applyVoice();
+                  _save();
+                },
+              ),
+              Text('Pitch: ${ttsPitch.toStringAsFixed(1)}', style: const TextStyle(fontSize: 13)),
+              Slider(
+                value: ttsPitch,
+                min: 0.6,
+                max: 1.6,
+                onChanged: (v) => setSheet(() => ttsPitch = v),
+                onChangeEnd: (_) async {
+                  await _applyVoice();
+                  _save();
+                },
+              ),
+              Row(children: [
+                Expanded(child: FilledButton(onPressed: () => speak('Hello, this is how I sound. I can read your replies out loud.'), child: const Text('Test voice'))),
+                const SizedBox(width: 8),
+                OutlinedButton(onPressed: () => tts.stop(), child: const Text('Stop')),
+              ]),
+              const SizedBox(height: 8),
+              const Text(
+                'For a more natural voice: on the phone open Settings, search "text-to-speech", choose Speech Services by Google, tap Install voice data and download a high-quality voice for your language. It will then appear in the voice list here.',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   void openSettings() {
     final s = TextEditingController(text: sys);
     final mt = TextEditingController(text: maxTokens > 0 ? '$maxTokens' : '');
@@ -1744,31 +1883,50 @@ class _ChatPageState extends State<ChatPage> {
         ),
         actions: [
           IconButton(
-            icon: Icon(autoSpeak ? Icons.record_voice_over : Icons.voice_over_off),
+            icon: const Icon(Icons.stop_circle_outlined),
+            tooltip: 'Stop talking',
             onPressed: () {
-              setState(() => autoSpeak = !autoSpeak);
-              _save();
+              tts.stop();
+              player.stop();
             },
           ),
-          IconButton(icon: const Icon(Icons.stop_circle_outlined), onPressed: () {
-            tts.stop();
-            player.stop();
-          }),
-          IconButton(icon: const Icon(Icons.download_for_offline_outlined), tooltip: 'On-device models', onPressed: openLocalModels),
-          IconButton(icon: const Icon(Icons.dns_outlined), tooltip: 'Providers', onPressed: openProviders),
-          IconButton(
-            icon: Icon(memoryOn ? Icons.psychology : Icons.psychology_outlined),
-            onPressed: openMemory,
-          ),
-          IconButton(icon: const Icon(Icons.settings), onPressed: openSettings),
-          IconButton(icon: const Icon(Icons.bubble_chart), onPressed: openPhoneMenu),
-          IconButton(
-            icon: const Icon(Icons.villa_outlined),
-            tooltip: 'AI World',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => WorldPage(providers: providers)),
-            ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert),
+            tooltip: 'Menu',
+            onSelected: (v) {
+              switch (v) {
+                case 'voice':
+                  openVoice();
+                  break;
+                case 'local':
+                  openLocalModels();
+                  break;
+                case 'providers':
+                  openProviders();
+                  break;
+                case 'memory':
+                  openMemory();
+                  break;
+                case 'settings':
+                  openSettings();
+                  break;
+                case 'phone':
+                  openPhoneMenu();
+                  break;
+                case 'world':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => WorldPage(providers: providers)));
+                  break;
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
+              PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
+              PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
+              PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory'))),
+              PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),
+              PopupMenuItem(value: 'world', child: ListTile(leading: Icon(Icons.villa_outlined), title: Text('AI World'))),
+              PopupMenuItem(value: 'settings', child: ListTile(leading: Icon(Icons.settings), title: Text('Settings'))),
+            ],
           ),
         ],
       ),
