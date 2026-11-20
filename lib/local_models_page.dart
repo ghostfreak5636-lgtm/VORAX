@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../native_bridge.dart';
+import 'native_bridge.dart';
 
 // Download, test and manage the free AI models that run inside this phone (no internet needed afterwards).
 // Pops with the model id when the person taps "Use in chat".

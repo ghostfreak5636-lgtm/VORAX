@@ -13,7 +13,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 import 'native_bridge.dart';
-import 'screens/local_models_page.dart';
+import 'local_models_page.dart';
 
 void main() => runApp(const App());
 
