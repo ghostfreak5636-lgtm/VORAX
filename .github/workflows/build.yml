@@ -2,6 +2,8 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -123,7 +125,18 @@ jobs:
           cp build_app/build/app/outputs/flutter-apk/app-release.apk unsigned.apk
           "$BT/apksigner" sign --ks signing/vorax.jks --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out vorax-signed.apk unsigned.apk
           "$BT/apksigner" verify --print-certs vorax-signed.apk | grep -i "SHA-256"
+      - name: Publish the APK as a GitHub Release (does not use the artifact quota)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          cp vorax-signed.apk Vision-$TAG.apk
+          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }}" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}"
+          # keep only the 3 newest releases so the repository stays small
+          gh release list --limit 100 --json tagName --jq '.[3:][].tagName' | while read T; do gh release delete "$T" --cleanup-tag -y || true; done
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: vision-apk
           path: vorax-signed.apk
+          retention-days: 1
