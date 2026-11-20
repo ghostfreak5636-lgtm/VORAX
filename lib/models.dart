@@ -1,0 +1,103 @@
+// Data classes shared by the chat screen, the bubble and the on-device models screen.
+
+// "control": 'ai' = the app may use this provider as an automatic backup;
+//            'ask' = the app asks first; 'local' = privacy mode, this provider is used alone and a failure
+//            is never silently sent to another (cloud) provider.
+class Provider {
+  String name, url, key, model, control;
+  bool visionCapable;
+  DateTime? cooldownUntil;
+  DateTime? lastUsed; // in-memory only, for the World view; not persisted, resets each app launch
+
+  Provider(this.name, this.url, this.key, this.model, {this.control = 'ai', this.visionCapable = false});
+
+  Map<String, dynamic> toJson() =>
+      {'name': name, 'url': url, 'key': key, 'model': model, 'control': control, 'vision': visionCapable};
+
+  factory Provider.fromJson(Map<String, dynamic> j) => Provider(
+        (j['name'] ?? 'Provider').toString(),
+        (j['url'] ?? '').toString(),
+        (j['key'] ?? '').toString(),
+        (j['model'] ?? '').toString(),
+        control: (j['control'] ?? 'ai').toString(),
+        visionCapable: j['vision'] == true,
+      );
+
+  bool get onCooldown => cooldownUntil != null && DateTime.now().isBefore(cooldownUntil!);
+
+  // The built-in gateway serving the models that run inside this phone.
+  bool get isOnDevice => url.contains(':8787') && (model == 'local' || model.startsWith('local/'));
+
+  // Anything on this phone or on the home network (Ollama, llama.cpp, LM Studio, the on-device models).
+  bool get isLocal {
+    final u = url.toLowerCase();
+    return isOnDevice ||
+        u.contains('127.0.0.1') ||
+        u.contains('localhost') ||
+        u.contains('://192.168.') ||
+        u.contains('://10.') ||
+        u.contains('://172.16.');
+  }
+}
+
+class Msg {
+  String role;
+  String text;
+  List<String> images;
+  int imgCount; // images are not saved with the chat (they are huge); only how many there were
+  bool cut = false;
+  String shown = '';
+  String via = ''; // which provider answered, shown under the reply
+
+  Msg(this.role, this.text, [List<String>? images, this.imgCount = 0]) : images = images ?? [];
+
+  int get imageTotal => images.length > imgCount ? images.length : imgCount;
+
+  // Pictures are left out on purpose: saving them made every message slower as the chat grew.
+  Map<String, dynamic> toJson() => {
+        'role': role,
+        'text': text,
+        'imgCount': imageTotal,
+        'shown': shown,
+        'via': via,
+      };
+
+  factory Msg.fromJson(Map<String, dynamic> m) {
+    final old = m['images'];
+    final x = Msg(
+      (m['role'] ?? 'user').toString(),
+      (m['text'] ?? '').toString(),
+      null,
+      (m['imgCount'] is num) ? (m['imgCount'] as num).toInt() : (old is List ? old.length : 0),
+    );
+    x.shown = (m['shown'] ?? '').toString();
+    x.via = (m['via'] ?? '').toString();
+    return x;
+  }
+}
+
+class Paste {
+  String name;
+  String text;
+  Paste(this.name, this.text);
+}
+
+class Thread {
+  String id, title, providerName;
+  List<Msg> msgs;
+  Thread(this.id, this.title, this.providerName, this.msgs);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'providerName': providerName,
+        'msgs': msgs.map((m) => m.toJson()).toList(),
+      };
+
+  factory Thread.fromJson(Map<String, dynamic> t) => Thread(
+        (t['id'] ?? DateTime.now().millisecondsSinceEpoch.toString()).toString(),
+        (t['title'] ?? 'New chat').toString(),
+        (t['providerName'] ?? '').toString(),
+        ((t['msgs'] as List?) ?? const []).map((m) => Msg.fromJson(Map<String, dynamic>.from(m as Map))).toList(),
+      );
+}

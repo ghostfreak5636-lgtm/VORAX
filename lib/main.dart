@@ -11,6 +11,9 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'models.dart';
+import 'native_bridge.dart';
+import 'screens/local_models_page.dart';
 
 void main() => runApp(const App());
 
@@ -485,7 +488,16 @@ const presets = <String, List<String>>{
   'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-2.5-flash'],
   'OpenRouter free vision': ['https://openrouter.ai/api/v1', 'qwen/qwen2.5-vl-32b-instruct:free'],
   'Mistral': ['https://api.mistral.ai/v1', 'mistral-small-latest'],
+  'Groq (free)': ['https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'],
+  'On-device (built in)': ['http://127.0.0.1:8787/v1', 'local'],
+  'Ollama (Termux)': ['http://127.0.0.1:11434/v1', 'llama3.2'],
+  'LM Studio / PC': ['http://192.168.0.2:1234/v1', 'local-model'],
 };
+
+// Short instructions for the small models that run inside the phone (their memory is only a few thousand words).
+const localSys = 'You are Vision, a helpful assistant running privately on this phone. '
+    'Answer clearly and briefly. Reply in the language the user writes in. '
+    'If you are not sure, say so instead of guessing.';
 
 // Providers whose preset name or model string are known to accept image input.
 // Used to decide fallback order and whether old images must be stripped before sending.
@@ -501,36 +513,10 @@ bool _looksVisionCapable(String name, String model) {
       m.contains('mistral-small');
 }
 
-// "control": 'ai' = app may silently pick/retry this provider in fallback; 'ask' = app asks the user first.
-class Provider {
-  String name, url, key, model, control;
-  bool visionCapable;
-  DateTime? cooldownUntil;
-  DateTime? lastUsed; // in-memory only, for the World view; not persisted, resets each app launch
-  Provider(this.name, this.url, this.key, this.model, {this.control = 'ai', this.visionCapable = false});
-  Map<String, dynamic> toJson() =>
-      {'name': name, 'url': url, 'key': key, 'model': model, 'control': control, 'vision': visionCapable};
-  factory Provider.fromJson(Map<String, dynamic> j) => Provider(
-        j['name'],
-        j['url'],
-        j['key'],
-        j['model'],
-        control: j['control'] ?? 'ai',
-        visionCapable: j['vision'] ?? false,
-      );
-  bool get onCooldown => cooldownUntil != null && DateTime.now().isBefore(cooldownUntil!);
-}
-
 class _Verdict {
   final String message;
   final int? cooldownSecs;
   _Verdict(this.message, {this.cooldownSecs});
-}
-
-class Thread {
-  String id, title, providerName;
-  List<Msg> msgs;
-  Thread(this.id, this.title, this.providerName, this.msgs);
 }
 
 // ---------------------------------------------------------------- AI world (read-only visualization)
@@ -644,21 +630,6 @@ class App extends StatelessWidget {
       );
 }
 
-class Msg {
-  String role;
-  String text;
-  List<String> images;
-  bool cut = false;
-  String shown = '';
-  Msg(this.role, this.text, [List<String>? images]) : images = images ?? [];
-}
-
-class Paste {
-  String name;
-  String text;
-  Paste(this.name, this.text);
-}
-
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key});
   @override
@@ -709,7 +680,11 @@ class _ChatPageState extends State<ChatPage> {
     final p = await SharedPreferences.getInstance();
     final provJson = p.getString('providers');
     if (provJson != null) {
-      providers = (jsonDecode(provJson) as List).map((e) => Provider.fromJson(e)).toList();
+      try {
+        providers = (jsonDecode(provJson) as List).map((e) => Provider.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+      } catch (_) {
+        providers = [];
+      }
     }
     if (providers.isEmpty) {
       providers = [Provider('Unli', presets['Unli']![0], '', presets['Unli']![1])];
@@ -718,20 +693,11 @@ class _ChatPageState extends State<ChatPage> {
 
     final threadJson = p.getString('threads');
     if (threadJson != null) {
-      threads = (jsonDecode(threadJson) as List)
-          .map((t) => Thread(
-                t['id'],
-                t['title'],
-                t['providerName'],
-                (t['msgs'] as List)
-                    .map((m) {
-                      final x = Msg(m['role'], m['text'], List<String>.from(m['images'] ?? []));
-                      x.shown = (m['shown'] ?? '') as String;
-                      return x;
-                    })
-                    .toList(),
-              ))
-          .toList();
+      try {
+        threads = (jsonDecode(threadJson) as List).map((t) => Thread.fromJson(Map<String, dynamic>.from(t as Map))).toList();
+      } catch (_) {
+        threads = [];
+      }
     }
     if (threads.isEmpty) _newThreadObj();
     activeThread = p.getString('activeThread') ?? threads.first.id;
@@ -748,6 +714,47 @@ class _ChatPageState extends State<ChatPage> {
       memoryNotes = p.getString('memoryNotes') ?? '';
       memoryOn = p.getBool('memoryOn') ?? true;
     });
+    _syncOnDevice();
+  }
+
+  // The on-device models are served by the gateway inside this app. Add it as a provider (once) and keep its key current,
+  // so the person never has to type a URL or key.
+  String onDeviceKey = '';
+  Future<void> _syncOnDevice() async {
+    final info = await NativeBridge.appInfo();
+    if (info == null || !mounted) return;
+    onDeviceKey = (info['apiKey'] ?? '').toString();
+    final base = (info['baseUrl'] ?? 'http://127.0.0.1:8787/v1').toString();
+    final existing = providers.where((x) => x.isOnDevice).toList();
+    final p = await SharedPreferences.getInstance();
+    setState(() {
+      if (existing.isEmpty) {
+        if (p.getBool('onDeviceAdded') != true) providers.add(Provider('On-device', base, onDeviceKey, 'local'));
+      } else {
+        for (final x in existing) {
+          x.key = onDeviceKey;
+        }
+      }
+    });
+    await p.setBool('onDeviceAdded', true);
+    await _save();
+  }
+
+  Future<void> openLocalModels() async {
+    final id = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const LocalModelsPage()));
+    if (id == null || !mounted) return;
+    await _syncOnDevice();
+    var pr = providers.where((x) => x.isOnDevice).toList();
+    if (pr.isEmpty) {
+      final info = await NativeBridge.appInfo();
+      providers.add(Provider('On-device', (info?['baseUrl'] ?? 'http://127.0.0.1:8787/v1').toString(), onDeviceKey, 'local'));
+      pr = [providers.last];
+    }
+    setState(() {
+      pr.first.model = 'local/$id';
+      activeProvider = pr.first.name;
+    });
+    await _save();
   }
 
   void _newThreadObj() {
@@ -762,16 +769,7 @@ class _ChatPageState extends State<ChatPage> {
     await p.setString('activeProvider', activeProvider);
     await p.setString(
         'threads',
-        jsonEncode(threads
-            .map((t) => {
-                  'id': t.id,
-                  'title': t.title,
-                  'providerName': t.providerName,
-                  'msgs': t.msgs
-                      .map((m) => {'role': m.role, 'text': m.text, 'images': m.images, 'shown': m.shown})
-                      .toList(),
-                })
-            .toList()));
+        jsonEncode(threads.map((t) => t.toJson()).toList()));
     await p.setString('activeThread', activeThread);
     await p.setString('sys', sys);
     await p.setInt('maxTokens', maxTokens);
@@ -790,7 +788,7 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _updateMemory(String userText, String replyText) async {
     if (!memoryOn) return;
     final p = prov;
-    if (p.key.isEmpty) return;
+    if (p.key.isEmpty || p.isOnDevice || p.control == 'local') return;
     try {
       final base = p.url.replaceAll(RegExp(r'/+$'), '');
       final res = await http.post(
@@ -906,6 +904,14 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 const Text('Providers', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                TextButton.icon(
+                  icon: const Icon(Icons.download_for_offline, size: 18),
+                  label: const Text('On-device models'),
+                  onPressed: () {
+                    Navigator.pop(context);
+                    openLocalModels();
+                  },
+                ),
                 IconButton(
                   icon: const Icon(Icons.add),
                   onPressed: () {
@@ -946,6 +952,7 @@ class _ChatPageState extends State<ChatPage> {
                             onPressed: () => setSheet(() {
                               pr.url = preset.value[0];
                               pr.model = preset.value[1];
+                              if (preset.value[0].contains(':8787')) pr.key = onDeviceKey;
                             }),
                           ),
                       ]),
@@ -973,6 +980,7 @@ class _ChatPageState extends State<ChatPage> {
                           items: const [
                             DropdownMenuItem(value: 'ai', child: Text('The AI')),
                             DropdownMenuItem(value: 'ask', child: Text('Ask me')),
+                            DropdownMenuItem(value: 'local', child: Text('Only this one (private)')),
                           ],
                           onChanged: (v) => setSheet(() => pr.control = v ?? 'ai'),
                         ),
@@ -1118,7 +1126,7 @@ class _ChatPageState extends State<ChatPage> {
   // Builds the message list for one specific provider: last few turns only, current-message images
   // kept solely if that provider can take images, every older image turned into "[image]" text.
   List<Map<String, dynamic>> _buildMessages(Provider p, List<Msg> hist, Msg currentUser) {
-    const keep = 6;
+    final keep = p.isOnDevice ? 4 : 6;
     var trimmed = hist.length > keep ? hist.sublist(hist.length - keep) : hist;
     while (trimmed.length > 1 && trimmed.first.role != 'user') {
       trimmed = trimmed.sublist(1);
@@ -1132,6 +1140,16 @@ class _ChatPageState extends State<ChatPage> {
   // Classifies a failed response so the fallback loop knows whether to retry elsewhere,
   // cool the provider down, or that nothing will help (bad request we can't fix by switching).
   _Verdict _classify(int status, String body, Provider p) {
+    if (p.isOnDevice) {
+      if (status == 404 || status == 503 || status == 500) {
+        var m = '';
+        try {
+          m = (jsonDecode(body)['error']['message'] ?? '').toString();
+        } catch (_) {}
+        return _Verdict('On-device: ${m.isEmpty ? 'no model is ready. Open "On-device models" and download one.' : m}');
+      }
+      if (status == 401 || status == 403) return _Verdict('On-device: the app key changed. Restart the app.');
+    }
     if (status == 429) {
       final m = RegExp(r'"retry-after"\s*:\s*"?(\d+)').firstMatch(body.toLowerCase());
       final secs = m != null ? int.tryParse(m.group(1)!) ?? 20 : 20;
@@ -1211,6 +1229,7 @@ class _ChatPageState extends State<ChatPage> {
       pastes.clear();
       prevText = '';
     }
+    stopped = false;
     follow = true;
     showDown = false;
     setState(() => busy = true);
@@ -1219,7 +1238,9 @@ class _ChatPageState extends State<ChatPage> {
     final hasImages = um.images.isNotEmpty;
     // Try the active provider first, then every other eligible one, in order.
     // "Eligible" = not on cooldown, and if the message has images, prefer vision-capable providers first.
-    var candidates = [prov, ...providers.where((x) => x.name != prov.name)];
+    var candidates = prov.control == 'local'
+        ? [prov]
+        : [prov, ...providers.where((x) => x.name != prov.name && x.control != 'local')];
     candidates = candidates.where((x) => !x.onCooldown).toList();
     if (hasImages) {
       candidates.sort((a, b) {
@@ -1234,6 +1255,7 @@ class _ChatPageState extends State<ChatPage> {
     var succeeded = false;
 
     for (final p in candidates) {
+      if (stopped) break;
       if (p.control == 'ask') {
         final ok = await showDialog<bool>(
           context: context,
@@ -1251,18 +1273,19 @@ class _ChatPageState extends State<ChatPage> {
       try {
         client = http.Client();
         final base = p.url.replaceAll(RegExp(r'/+$'), '');
+        final onDev = p.isOnDevice;
         final req = http.Request('POST', Uri.parse('$base/chat/completions'));
         req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
         req.body = jsonEncode({
           'model': p.model,
           'stream': true,
-          'max_tokens': maxTokens > 0 ? maxTokens : 3000,
+          'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
           'messages': [
-            {'role': 'system', 'content': sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + memoryNote},
+            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + memoryNote},
             ..._buildMessages(p, hist, um),
           ],
         });
-        final res = await client!.send(req);
+        final res = await client!.send(req).timeout(Duration(seconds: onDev ? 240 : 60));
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
@@ -1273,7 +1296,9 @@ class _ChatPageState extends State<ChatPage> {
           continue; // try next provider
         }
         thread.providerName = p.name;
+        reply.via = p.name;
         p.lastUsed = DateTime.now();
+        var lastUi = DateTime.now();
         await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
@@ -1282,16 +1307,32 @@ class _ChatPageState extends State<ChatPage> {
             final ch = jsonDecode(d)['choices'][0];
             final delta = ch['delta']?['content'];
             if (delta is String) {
-              setState(() => reply.text += delta);
-              _toBottom();
+              reply.text += delta;
+              // repaint at most ~20 times a second; repainting on every token made long answers lag
+              if (DateTime.now().difference(lastUi).inMilliseconds > 50) {
+                lastUi = DateTime.now();
+                if (mounted) setState(() {});
+                _toBottom();
+              }
             }
             if (ch['finish_reason'] == 'length') reply.cut = true;
           } catch (_) {}
         }
+        if (mounted) setState(() {});
+        _toBottom();
         succeeded = true;
         break;
       } catch (e) {
-        errors.add('${p.name}: $e');
+        if (stopped) {
+          succeeded = true; // the person pressed stop; keep what was written and do not try another provider
+          break;
+        }
+        final em = e.toString();
+        errors.add(p.isOnDevice && (em.contains('Connection') || em.contains('SocketException'))
+            ? 'On-device: the background engine is not running. Open the app again or check battery restrictions.'
+            : p.isOnDevice && e is TimeoutException
+                ? 'On-device: the model took too long to start. Try a smaller model.'
+                : '${p.name}: $e');
         client?.close();
         client = null;
       }
@@ -1530,7 +1571,10 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  bool stopped = false;
+
   void stop() {
+    stopped = true;
     client?.close();
   }
 
@@ -1613,8 +1657,10 @@ class _ChatPageState extends State<ChatPage> {
           borderRadius: BorderRadius.circular(14),
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (m.images.isNotEmpty) Text('[${m.images.length} image(s) attached]', style: const TextStyle(fontStyle: FontStyle.italic)),
+          if (m.imageTotal > 0) Text('[${m.imageTotal} image(s) attached]', style: const TextStyle(fontStyle: FontStyle.italic)),
           MarkdownBody(data: shownText.isEmpty ? '...' : shownText, selectable: true),
+          if (!me && m.via.isNotEmpty && m.text.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text(m.via, style: const TextStyle(fontSize: 10, color: Colors.grey))),
           if (!me && m.text.isNotEmpty)
             Row(mainAxisSize: MainAxisSize.min, children: [
               IconButton(
@@ -1684,7 +1730,7 @@ class _ChatPageState extends State<ChatPage> {
       appBar: AppBar(
         title: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
-            value: activeProvider,
+            value: providers.any((p) => p.name == activeProvider) ? activeProvider : providers.first.name,
             dropdownColor: Theme.of(context).colorScheme.surface,
             items: [for (final p in providers) DropdownMenuItem(value: p.name, child: Text(p.name))],
             onChanged: (v) {
@@ -1708,7 +1754,8 @@ class _ChatPageState extends State<ChatPage> {
             tts.stop();
             player.stop();
           }),
-          IconButton(icon: const Icon(Icons.dns_outlined), onPressed: openProviders),
+          IconButton(icon: const Icon(Icons.download_for_offline_outlined), tooltip: 'On-device models', onPressed: openLocalModels),
+          IconButton(icon: const Icon(Icons.dns_outlined), tooltip: 'Providers', onPressed: openProviders),
           IconButton(
             icon: Icon(memoryOn ? Icons.psychology : Icons.psychology_outlined),
             onPressed: openMemory,
