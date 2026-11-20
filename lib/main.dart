@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'local_models_page.dart';
+import 'smart_routing_page.dart';
 
 void main() => runApp(const App());
 
@@ -738,6 +739,7 @@ class _ChatPageState extends State<ChatPage> {
     onDeviceKey = (info['apiKey'] ?? '').toString();
     final base = (info['baseUrl'] ?? 'http://127.0.0.1:8787/v1').toString();
     final existing = providers.where((x) => x.isOnDevice).toList();
+    final smart = providers.where((x) => x.isSmart).toList();
     final p = await SharedPreferences.getInstance();
     setState(() {
       if (existing.isEmpty) {
@@ -747,7 +749,18 @@ class _ChatPageState extends State<ChatPage> {
           x.key = onDeviceKey;
         }
       }
+      if (smart.isEmpty) {
+        if (p.getBool('smartAdded') != true) {
+          providers.insert(0, Provider('Smart', base, onDeviceKey, 'auto'));
+          activeProvider = 'Smart';
+        }
+      } else {
+        for (final x in smart) {
+          x.key = onDeviceKey;
+        }
+      }
     });
+    await p.setBool('smartAdded', true);
     await p.setBool('onDeviceAdded', true);
     await _save();
   }
@@ -1434,7 +1447,9 @@ class _ChatPageState extends State<ChatPage> {
           continue; // try next provider
         }
         thread.providerName = p.name;
-        reply.via = p.name;
+        final route = res.headers['x-omnilink-route'] ?? '';
+        final usedModel = res.headers['x-omnilink-model'] ?? '';
+        reply.via = route.isNotEmpty ? '${p.name} · $route${usedModel.isNotEmpty ? ' · $usedModel' : ''}' : p.name;
         p.lastUsed = DateTime.now();
         var lastUi = DateTime.now();
         await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -2081,6 +2096,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'providers':
                   openProviders();
                   break;
+                case 'smart':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const SmartRoutingPage()));
+                  break;
                 case 'memory':
                   openMemory();
                   break;
@@ -2098,6 +2116,7 @@ class _ChatPageState extends State<ChatPage> {
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
               PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
+              PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
               PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory'))),
               PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),

@@ -40,13 +40,14 @@ class GatewayException implements Exception {
 class Gateway {
   final String root; // http://127.0.0.1:8787
   final String admin;
-  Gateway(this.root, this.admin);
+  final String apiKey;
+  Gateway(this.root, this.admin, [this.apiKey = '']);
 
   static Future<Gateway?> connect() async {
     final i = await NativeBridge.appInfo();
     if (i == null) return null;
     final base = (i['baseUrl'] ?? 'http://127.0.0.1:8787/v1').toString().replaceAll(RegExp(r'/v1/?$'), '');
-    return Gateway(base, (i['adminToken'] ?? '').toString());
+    return Gateway(base, (i['adminToken'] ?? '').toString(), (i['apiKey'] ?? '').toString());
   }
 
   Map<String, String> get _h => {'Content-Type': 'application/json', 'Authorization': 'Bearer $admin'};

@@ -28,6 +28,9 @@ class Provider {
   // The built-in gateway serving the models that run inside this phone.
   bool get isOnDevice => url.contains(':8787') && (model == 'local' || model.startsWith('local/'));
 
+  // The built-in gateway with the model "auto": it reads the question and picks FRIDAY, ULTRON, JARVIS or the strongest model.
+  bool get isSmart => url.contains(':8787') && model == 'auto';
+
   // Anything on this phone or on the home network (Ollama, llama.cpp, LM Studio, the on-device models).
   bool get isLocal {
     final u = url.toLowerCase();
