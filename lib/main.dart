@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -648,7 +649,8 @@ class _ChatPageState extends State<ChatPage> {
   String memoryNotes = '';
   bool memoryOn = true;
   bool autoSpeak = false, busy = false;
-  String ttsEngine = '', ttsVoiceName = '', ttsVoiceLocale = '';
+  String ttsEngine = '', ttsVoiceName = '', ttsVoiceLocale = '', ttsGeminiVoice = 'Kore';
+  bool ttsOnline = true;
   double ttsRate = 0.5, ttsPitch = 1.0;
   int maxTokens = 0, historyLimit = 30;
   final pastes = <Paste>[];
@@ -709,6 +711,8 @@ class _ChatPageState extends State<ChatPage> {
       sys = p.getString('sys') ?? sys;
       autoSpeak = p.getBool('speak') ?? false;
       ttsEngine = p.getString('ttsEngine') ?? '';
+      ttsOnline = p.getBool('ttsOnline') ?? true;
+      ttsGeminiVoice = p.getString('ttsGeminiVoice') ?? 'Kore';
       ttsVoiceName = p.getString('ttsVoiceName') ?? '';
       ttsVoiceLocale = p.getString('ttsVoiceLocale') ?? '';
       ttsRate = p.getDouble('ttsRate') ?? 0.5;
@@ -784,6 +788,8 @@ class _ChatPageState extends State<ChatPage> {
     await p.setInt('historyLimit', historyLimit);
     await p.setBool('speak', autoSpeak);
     await p.setString('ttsEngine', ttsEngine);
+    await p.setBool('ttsOnline', ttsOnline);
+    await p.setString('ttsGeminiVoice', ttsGeminiVoice);
     await p.setString('ttsVoiceName', ttsVoiceName);
     await p.setString('ttsVoiceLocale', ttsVoiceLocale);
     await p.setDouble('ttsRate', ttsRate);
@@ -1097,10 +1103,146 @@ class _ChatPageState extends State<ChatPage> {
     return null;
   }
 
+  String _voiceError = '';
+
+  // The free Gemini key (if the person added one as a provider) gives a natural voice that does not depend on the phone's engine.
+  String get _geminiKey {
+    for (final p in providers) {
+      if (p.url.contains('generativelanguage.googleapis.com') && p.key.trim().isNotEmpty) return p.key.trim();
+    }
+    return '';
+  }
+
+  Uint8List _wav(Uint8List pcm) {
+    final h = ByteData(44);
+    void str(int o, String v) {
+      for (var i = 0; i < v.length; i++) {
+        h.setUint8(o + i, v.codeUnitAt(i));
+      }
+    }
+    str(0, 'RIFF');
+    h.setUint32(4, 36 + pcm.length, Endian.little);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    h.setUint32(16, 16, Endian.little);
+    h.setUint16(20, 1, Endian.little);
+    h.setUint16(22, 1, Endian.little);
+    h.setUint32(24, 24000, Endian.little);
+    h.setUint32(28, 48000, Endian.little);
+    h.setUint16(32, 2, Endian.little);
+    h.setUint16(34, 16, Endian.little);
+    str(36, 'data');
+    h.setUint32(40, pcm.length, Endian.little);
+    return Uint8List.fromList([...h.buffer.asUint8List(), ...pcm]);
+  }
+
+  Future<Uint8List?> _geminiAudio(String text, String key) async {
+    _voiceError = '';
+    final headers = {'Content-Type': 'application/json', 'x-goog-api-key': key};
+    // Current API
+    try {
+      final r = await http
+          .post(
+            Uri.parse('https://generativelanguage.googleapis.com/v1beta/interactions'),
+            headers: headers,
+            body: jsonEncode({
+              'model': 'gemini-3.8-flash-tts',
+              'input': [
+                {
+                  'type': 'user_input',
+                  'content': [
+                    {'type': 'text', 'text': text}
+                  ]
+                }
+              ],
+              'response_format': {'type': 'audio'},
+              'generation_config': {
+                'speech_config': [
+                  {'voice': ttsGeminiVoice}
+                ]
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 40));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        String? data;
+        for (final st in ((j['steps'] ?? []) as List)) {
+          for (final c in ((st['content'] ?? []) as List)) {
+            if (c is Map && c['data'] is String) data = c['data'] as String;
+          }
+        }
+        if (data != null) return base64Decode(data);
+        _voiceError = 'No audio came back.';
+      } else {
+        _voiceError = 'Error ${r.statusCode}.';
+      }
+    } catch (e) {
+      _voiceError = e.toString();
+    }
+    // Older API as a backup
+    try {
+      final r = await http
+          .post(
+            Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent'),
+            headers: headers,
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': text}
+                  ]
+                }
+              ],
+              'generationConfig': {
+                'responseModalities': ['AUDIO'],
+                'speechConfig': {
+                  'voiceConfig': {
+                    'prebuiltVoiceConfig': {'voiceName': ttsGeminiVoice}
+                  }
+                }
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 40));
+      if (r.statusCode == 200) {
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final d = j['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+        if (d is String) {
+          _voiceError = '';
+          return _wav(base64Decode(d));
+        }
+      } else if (_voiceError.isEmpty) {
+        _voiceError = 'Error ${r.statusCode}.';
+      }
+    } catch (e) {
+      if (_voiceError.isEmpty) _voiceError = e.toString();
+    }
+    return null;
+  }
+
   Future<void> speak(String t) async {
     final clean = t.replaceAll(phoneRx, ' ').replaceAll(fileBlockRx, ' ').replaceAll(RegExp(r'^@@@.*$', multiLine: true), ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
     await tts.stop();
     await player.stop();
+    final gk = _geminiKey;
+    if (ttsOnline && gk.isNotEmpty) {
+      final plain = clean.replaceAll(RegExp(r'[*#`_>]'), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (plain.isNotEmpty) {
+        final bytes = await _geminiAudio(plain.length > 1500 ? plain.substring(0, 1500) : plain, gk);
+        if (bytes != null) {
+          try {
+            await player.play(BytesSource(bytes));
+            return;
+          } catch (e) {
+            _voiceError = 'Could not play the audio: $e';
+          }
+        }
+        if (mounted && _voiceError.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Online voice failed, using the phone voice. $_voiceError')));
+        }
+      }
+    }
     await tts.speak(clean.length > 3500 ? clean.substring(0, 3500) : clean);
   }
 
@@ -1675,9 +1817,44 @@ class _ChatPageState extends State<ChatPage> {
                   _save();
                 },
               ),
+              if (_geminiKey.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Natural voice (free): add a Gemini key. Menu > Providers > tap the "Gemini (free, vision)" chip and paste your key from aistudio.google.com. Until then the phone voice is used.',
+                    style: TextStyle(fontSize: 12, color: Colors.orange),
+                  ),
+                )
+              else ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Natural online voice (Gemini)'),
+                  subtitle: const Text('Needs internet. Falls back to the phone voice if it fails.'),
+                  value: ttsOnline,
+                  onChanged: (v) {
+                    setState(() => ttsOnline = v);
+                    setSheet(() {});
+                    _save();
+                  },
+                ),
+                if (ttsOnline)
+                  DropdownButton<String>(
+                    isExpanded: true,
+                    value: ttsGeminiVoice,
+                    items: [
+                      for (final v in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr', 'Sulafat', 'Achird', 'Gacrux', 'Algieba'])
+                        DropdownMenuItem(value: v, child: Text(v)),
+                    ],
+                    onChanged: (v) {
+                      setState(() => ttsGeminiVoice = v ?? 'Kore');
+                      setSheet(() {});
+                      _save();
+                    },
+                  ),
+              ],
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Voice'),
+                title: const Text('Phone voice (backup)'),
                 subtitle: Text(ttsVoiceName.isEmpty ? 'Phone default' : ttsVoiceName),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _pickVoice(setSheet),
@@ -1726,7 +1903,7 @@ class _ChatPageState extends State<ChatPage> {
               ]),
               const SizedBox(height: 8),
               const Text(
-                'For a more natural voice: on the phone open Settings, search "text-to-speech", choose Speech Services by Google, tap Install voice data and download a high-quality voice for your language. It will then appear in the voice list here.',
+                'Huawei phones only allow their own built-in voice, so the natural voice comes from the internet instead. Speed and pitch below only change the phone voice.',
                 style: TextStyle(fontSize: 12, color: Colors.grey),
               ),
             ]),
