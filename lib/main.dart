@@ -14,6 +14,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 import 'native_bridge.dart';
+import 'call_page.dart';
 import 'local_models_page.dart';
 import 'smart_routing_page.dart';
 
@@ -2075,6 +2076,11 @@ class _ChatPageState extends State<ChatPage> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.call),
+            tooltip: 'Offline call',
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CallPage())),
+          ),
+          IconButton(
             icon: const Icon(Icons.stop_circle_outlined),
             tooltip: 'Stop talking',
             onPressed: () {
@@ -2089,6 +2095,9 @@ class _ChatPageState extends State<ChatPage> {
               switch (v) {
                 case 'voice':
                   openVoice();
+                  break;
+                case 'call':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CallPage()));
                   break;
                 case 'local':
                   openLocalModels();
@@ -2114,6 +2123,7 @@ class _ChatPageState extends State<ChatPage> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'call', child: ListTile(leading: Icon(Icons.call), title: Text('Offline call'))),
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
               PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),

@@ -1,0 +1,540 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'local_models_page.dart';
+import 'native_bridge.dart';
+
+// A hands-free voice call with an AI that runs only on this phone. Nothing here uses the internet:
+// speech to text is Vosk (offline), the brain is an on-device model, the voice is the phone's own text-to-speech.
+const callPrompt = 'You are on a live phone call with the user and you are speaking out loud. '
+    'Talk like a person on the phone: short, natural sentences, usually one to three. '
+    'Never use lists, markdown, emojis or stage directions. If you did not catch something, ask. '
+    'Reply in the language the user speaks.';
+
+enum CallPhase { setup, connecting, listening, thinking, speaking }
+
+class CallPage extends StatefulWidget {
+  const CallPage({super.key});
+  @override
+  State<CallPage> createState() => _CallPageState();
+}
+
+class _CallPageState extends State<CallPage> {
+  static const _events = EventChannel('vorax/stt');
+
+  CallPhase phase = CallPhase.setup;
+  Gateway? gw;
+  final tts = FlutterTts();
+  StreamSubscription? _sub;
+  Timer? _poll, _clock;
+  http.Client? _client;
+
+  List<Map<String, dynamic>> models = []; // installed on-device models
+  String modelId = '';
+  Map<String, dynamic> stt = {};
+  String sttId = 'small-en';
+  String status = '';
+  String partial = '';
+  String reply = '';
+  final lines = <String>[];
+  final history = <Map<String, String>>[];
+  final _q = <String>[];
+
+  bool _hangup = false, _muted = false, _speaking = false, _genDone = true, _interrupted = false, _listenBusy = false;
+  int seconds = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _poll = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (phase == CallPhase.setup) _refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _end(pop: false);
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      gw ??= await Gateway.connect();
+      if (gw != null) {
+        final d = await gw!.get('/admin/local');
+        final all = ((d['models'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        final inst = all.where((m) => m['installed'] == true).toList();
+        // the uncensored models are the point of the call, so they come first
+        inst.sort((a, b) {
+          int r(Map m) => (m['id'].toString().contains('uncensored') ? 0 : 1);
+          return r(a) - r(b);
+        });
+        final p = await SharedPreferences.getInstance();
+        final saved = p.getString('callModel') ?? '';
+        if (mounted) setState(() {
+          models = inst;
+          if (!inst.any((m) => m['id'] == modelId)) {
+            modelId = inst.any((m) => m['id'] == saved) ? saved : (inst.isNotEmpty ? inst.first['id'].toString() : '');
+          }
+        });
+      }
+      final raw = await NativeBridge.invoke('sttStatus');
+      if (raw is String && raw.startsWith('{')) {
+        final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+        if (mounted) setState(() {
+          stt = j;
+          final inst = ((j['models'] as List?) ?? const []).where((m) => m['installed'] == true).map((m) => m['id'].toString()).toList();
+          if (inst.isNotEmpty && !inst.contains(sttId)) sttId = inst.first;
+        });
+      }
+    } catch (_) {}
+  }
+
+  bool get _sttReady => ((stt['models'] as List?) ?? const []).any((m) => m['installed'] == true);
+  bool get _sttAvailable => stt['available'] != false;
+
+  // ------------------------------------------------------------------ the call
+  Future<void> _setupTts() async {
+    try {
+      await tts.awaitSpeakCompletion(true);
+      final p = await SharedPreferences.getInstance();
+      final eng = p.getString('ttsEngine') ?? '';
+      if (eng.isNotEmpty) await tts.setEngine(eng);
+      await tts.setSpeechRate(p.getDouble('ttsRate') ?? 0.5);
+      await tts.setPitch(p.getDouble('ttsPitch') ?? 1.0);
+      final saved = p.getString('ttsVoiceName') ?? '';
+      if (saved.isNotEmpty) {
+        await tts.setVoice({'name': saved, 'locale': p.getString('ttsVoiceLocale') ?? ''});
+      } else {
+        // pick a voice that works without internet (names with "network" need it)
+        final vs = await tts.getVoices;
+        for (final v in (vs as List)) {
+          final m = Map<String, dynamic>.from(v as Map);
+          final n = (m['name'] ?? '').toString();
+          final l = (m['locale'] ?? '').toString().toLowerCase();
+          if (l.startsWith('en') && !n.contains('network')) {
+            await tts.setVoice({'name': n, 'locale': (m['locale'] ?? '').toString()});
+            break;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _begin() async {
+    if (gw == null || modelId.isEmpty) return;
+    final p = await SharedPreferences.getInstance();
+    await p.setString('callModel', modelId);
+    _hangup = false;
+    _muted = false;
+    seconds = 0;
+    lines.clear();
+    history.clear();
+    setState(() {
+      phase = CallPhase.connecting;
+      status = 'Calling… loading the model on this phone';
+    });
+    await NativeBridge.invoke('keepAwake', {'on': true});
+    await _setupTts();
+    _sub = _events.receiveBroadcastStream().listen(_onStt, onError: (_) {});
+    // load the model now so the first answer is quick
+    try {
+      final r = await http
+          .post(Uri.parse('${gw!.root}/v1/chat/completions'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${gw!.apiKey}'},
+              body: jsonEncode({
+                'model': 'local/$modelId',
+                'max_tokens': 1,
+                'messages': [
+                  {'role': 'user', 'content': 'hi'}
+                ]
+              }))
+          .timeout(const Duration(minutes: 5));
+      if (r.statusCode >= 400) {
+        String m = 'Error ${r.statusCode}';
+        try {
+          m = jsonDecode(utf8.decode(r.bodyBytes))['error']['message'].toString();
+        } catch (_) {}
+        throw m;
+      }
+    } catch (e) {
+      if (_hangup) return;
+      await _end(pop: false);
+      if (mounted) setState(() {
+        phase = CallPhase.setup;
+        status = 'Could not load the model: $e';
+      });
+      return;
+    }
+    if (_hangup) return;
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => seconds++);
+    });
+    _genDone = true;
+    _enqueue('Hello, I am here. What is on your mind?');
+  }
+
+  void _onStt(dynamic e) {
+    if (_hangup || e is! Map) return;
+    final type = e['type']?.toString() ?? '';
+    final text = (e['text'] ?? '').toString();
+    if (type == 'partial') {
+      if (phase == CallPhase.listening && mounted) setState(() => partial = text);
+    } else if (type == 'final') {
+      if (phase != CallPhase.listening || _muted) return;
+      if (text.trim().length < 3) return; // background noise
+      _userTurn(text.trim());
+    } else if (type == 'timeout') {
+      _listen();
+    } else if (type == 'error') {
+      if (mounted) setState(() => status = 'Microphone problem: $text');
+      Future.delayed(const Duration(seconds: 2), _listen);
+    }
+  }
+
+  Future<void> _listen() async {
+    if (_hangup || _listenBusy) return;
+    if (_muted) {
+      if (mounted) setState(() {
+        phase = CallPhase.listening;
+        status = 'Muted';
+      });
+      return;
+    }
+    _listenBusy = true;
+    if (mounted) setState(() {
+      phase = CallPhase.listening;
+      partial = '';
+      status = 'Listening…';
+    });
+    final r = await NativeBridge.invoke('sttStart', {'id': sttId});
+    _listenBusy = false;
+    if (r == 'permission') {
+      _muted = true;
+      if (mounted) setState(() => status = 'Allow the microphone in the pop-up, then tap the mic button.');
+    } else if (r != 'ok') {
+      if (mounted) setState(() => status = r.toString());
+    }
+  }
+
+  Future<void> _userTurn(String text) async {
+    await NativeBridge.call('sttStop');
+    if (!mounted || _hangup) return;
+    setState(() {
+      lines.add('You: $text');
+      partial = '';
+    });
+    await _respond(text);
+  }
+
+  Future<void> _respond(String userText) async {
+    _genDone = false;
+    _interrupted = false;
+    reply = '';
+    if (mounted) setState(() {
+      phase = CallPhase.thinking;
+      status = 'Thinking…';
+    });
+    history.add({'role': 'user', 'content': userText});
+    final recent = history.length > 10 ? history.sublist(history.length - 10) : history;
+    final client = http.Client();
+    _client = client;
+    var buf = '';
+    var full = '';
+    try {
+      final req = http.Request('POST', Uri.parse('${gw!.root}/v1/chat/completions'))
+        ..headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${gw!.apiKey}'})
+        ..body = jsonEncode({
+          'model': 'local/$modelId',
+          'stream': true,
+          'max_tokens': 220,
+          'temperature': 0.8,
+          'messages': [
+            {'role': 'system', 'content': callPrompt},
+            ...recent,
+          ]
+        });
+      final res = await client.send(req).timeout(const Duration(minutes: 5));
+      if (res.statusCode != 200) {
+        final b = await res.stream.bytesToString();
+        String m = 'Error ${res.statusCode}';
+        try {
+          m = jsonDecode(b)['error']['message'].toString();
+        } catch (_) {}
+        throw m;
+      }
+      await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_interrupted || _hangup) break;
+        if (!line.startsWith('data:')) continue;
+        final d = line.substring(5).trim();
+        if (d == '[DONE]') break;
+        String delta = '';
+        try {
+          final j = jsonDecode(d);
+          final c = j['choices'][0]['delta']['content'];
+          if (c is String) delta = c;
+        } catch (_) {}
+        if (delta.isEmpty) continue;
+        full += delta;
+        buf += delta;
+        if (mounted) setState(() => reply = full);
+        var m = RegExp(r'[.!?…\n]+\s').firstMatch(buf);
+        while (m != null) {
+          _enqueue(buf.substring(0, m.end));
+          buf = buf.substring(m.end);
+          m = RegExp(r'[.!?…\n]+\s').firstMatch(buf);
+        }
+        if (buf.length > 180) {
+          final i = buf.lastIndexOf(', ');
+          if (i > 40) {
+            _enqueue(buf.substring(0, i + 2));
+            buf = buf.substring(i + 2);
+          }
+        }
+      }
+      if (buf.trim().isNotEmpty && !_interrupted) _enqueue(buf);
+      if (full.trim().isNotEmpty) {
+        history.add({'role': 'assistant', 'content': full.trim()});
+        lines.add('Vision: ${full.trim()}');
+      } else if (!_interrupted && !_hangup) {
+        _enqueue('Sorry, I did not get that. Can you say it again?');
+      }
+    } catch (e) {
+      if (!_hangup && !_interrupted) {
+        if (mounted) setState(() => status = 'Problem: $e');
+        _enqueue('Sorry, something went wrong.');
+      }
+    } finally {
+      client.close();
+      _genDone = true;
+      if (!_speaking && _q.isEmpty) _listen();
+    }
+  }
+
+  String _clean(String s) => s
+      .replaceAll(RegExp(r'[*#_`>~|]'), '')
+      .replaceAll(RegExp(r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]', unicode: true), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  void _enqueue(String s) {
+    final c = _clean(s);
+    if (c.isEmpty || _hangup) return;
+    _q.add(c);
+    _pump();
+  }
+
+  Future<void> _pump() async {
+    if (_speaking) return;
+    _speaking = true;
+    await NativeBridge.call('sttStop'); // the mic is off while the AI talks, so it never hears itself
+    if (mounted && !_hangup) setState(() {
+      phase = CallPhase.speaking;
+      status = 'Speaking… tap Interrupt to cut in';
+    });
+    while (_q.isNotEmpty && !_hangup && !_interrupted) {
+      final s = _q.removeAt(0);
+      try {
+        await tts.speak(s).timeout(Duration(seconds: 8 + s.length ~/ 6));
+      } catch (_) {}
+    }
+    _speaking = false;
+    if (_genDone && _q.isEmpty && !_hangup) _listen();
+  }
+
+  Future<void> _interrupt() async {
+    _interrupted = true;
+    _q.clear();
+    try {
+      await tts.stop();
+    } catch (_) {}
+    _client?.close();
+  }
+
+  Future<void> _toggleMute() async {
+    _muted = !_muted;
+    if (_muted) {
+      await NativeBridge.call('sttStop');
+      if (mounted) setState(() => status = 'Muted');
+    } else if (phase == CallPhase.listening) {
+      _listen();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _end({bool pop = true}) async {
+    if (_hangup && !pop) return;
+    _hangup = true;
+    _sub?.cancel();
+    _clock?.cancel();
+    _q.clear();
+    _client?.close();
+    NativeBridge.call('sttStop');
+    NativeBridge.invoke('keepAwake', {'on': false});
+    try {
+      await tts.stop();
+    } catch (_) {}
+    if (pop && mounted) Navigator.pop(context);
+  }
+
+  // ------------------------------------------------------------------ screens
+  String get _time => '${(seconds ~/ 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+
+  Widget _setup() {
+    final sm = ((stt['models'] as List?) ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      const Text(
+        'Call an AI that runs only on this phone. It works with no internet and no signal, and nothing you say leaves the phone.',
+        style: TextStyle(fontSize: 14),
+      ),
+      const SizedBox(height: 16),
+      const Text('1. The AI (brain)', style: TextStyle(fontWeight: FontWeight.bold)),
+      if (models.isEmpty) ...[
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 6),
+          child: Text('No model on the phone yet. "Gemma 4 E2B Uncensored" is the one made for this (about 2.5 GB, needs a phone with 6 GB RAM or more).'),
+        ),
+        FilledButton(
+          onPressed: () async {
+            await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const LocalModelsPage()));
+            _refresh();
+          },
+          child: const Text('Get an on-device model'),
+        ),
+      ] else
+        DropdownButton<String>(
+          isExpanded: true,
+          value: modelId.isEmpty ? null : modelId,
+          items: [for (final m in models) DropdownMenuItem(value: m['id'].toString(), child: Text(m['title'].toString(), overflow: TextOverflow.ellipsis))],
+          onChanged: (v) => setState(() => modelId = v ?? ''),
+        ),
+      const SizedBox(height: 16),
+      const Text('2. Hearing you (offline)', style: TextStyle(fontWeight: FontWeight.bold)),
+      if (!_sttAvailable)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 6),
+          child: Text('This build was made without offline speech, so calls are not available. Rebuild the app to enable them.', style: TextStyle(color: Colors.orange)),
+        ),
+      for (final m in sm)
+        Card(
+          child: ListTile(
+            title: Text(m['title'].toString()),
+            subtitle: Text(
+              m['installed'] == true
+                  ? 'Ready'
+                  : m['state'] == 'running'
+                      ? 'Downloading ${(((m['done'] ?? 0) as num) / 1e6).toStringAsFixed(0)} MB of ${(((m['total'] ?? 1) as num) / 1e6).toStringAsFixed(0)} MB'
+                      : m['state'] == 'unpacking'
+                          ? 'Unpacking…'
+                          : m['state'] == 'error'
+                              ? 'Failed: ${m['error']}'
+                              : m['note'].toString(),
+            ),
+            trailing: m['installed'] == true
+                ? Radio<String>(value: m['id'].toString(), groupValue: sttId, onChanged: (v) => setState(() => sttId = v ?? sttId))
+                : (m['state'] == 'running' || m['state'] == 'unpacking')
+                    ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                    : TextButton(
+                        onPressed: () async {
+                          await NativeBridge.invoke('sttDownload', {'id': m['id']});
+                          _refresh();
+                        },
+                        child: const Text('Download')),
+          ),
+        ),
+      const SizedBox(height: 16),
+      const Text('3. The voice', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Padding(
+        padding: EdgeInsets.symmetric(vertical: 6),
+        child: Text(
+          'The AI speaks with your phone\'s built-in voice, which works offline as long as that voice is installed on the phone. If you hear nothing, you can still read the words on the call screen.',
+          style: TextStyle(fontSize: 13),
+        ),
+      ),
+      if (status.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(status, style: const TextStyle(color: Colors.redAccent))),
+      const SizedBox(height: 12),
+      FilledButton.icon(
+        icon: const Icon(Icons.call),
+        label: const Text('Start call'),
+        style: FilledButton.styleFrom(backgroundColor: Colors.green, minimumSize: const Size.fromHeight(52)),
+        onPressed: (models.isNotEmpty && modelId.isNotEmpty && _sttReady && _sttAvailable) ? _begin : null,
+      ),
+      const SizedBox(height: 8),
+      const Text(
+        'Uncensored models have no safety filter and can be wrong or say anything. They are small, so double-check anything important.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ]);
+  }
+
+  Widget _inCall() {
+    final title = models.where((m) => m['id'] == modelId).map((m) => m['title'].toString()).firstOrNull ?? 'On-device AI';
+    final icon = switch (phase) {
+      CallPhase.listening => _muted ? Icons.mic_off : Icons.mic,
+      CallPhase.thinking => Icons.psychology,
+      CallPhase.speaking => Icons.volume_up,
+      _ => Icons.call,
+    };
+    final active = phase == CallPhase.speaking || phase == CallPhase.thinking;
+    final shown = phase == CallPhase.listening && partial.isNotEmpty ? partial : (phase == CallPhase.speaking || phase == CallPhase.thinking ? reply : '');
+    return Column(children: [
+      const SizedBox(height: 24),
+      Text('Vision · offline', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      Text(title, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      Text(phase == CallPhase.connecting ? 'Calling…' : _time, style: const TextStyle(fontSize: 14)),
+      const SizedBox(height: 24),
+      AnimatedContainer(
+        duration: const Duration(milliseconds: 500),
+        width: active ? 150 : 120,
+        height: active ? 150 : 120,
+        decoration: BoxDecoration(shape: BoxShape.circle, color: active ? Colors.deepPurple : Colors.indigo.shade900),
+        child: Icon(icon, size: 56, color: Colors.white),
+      ),
+      const SizedBox(height: 16),
+      Text(status, textAlign: TextAlign.center, style: const TextStyle(color: Colors.grey)),
+      const SizedBox(height: 8),
+      if (shown.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: Text(shown, textAlign: TextAlign.center, style: const TextStyle(fontSize: 16))),
+      const Divider(height: 24),
+      Expanded(
+        child: ListView(reverse: true, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+          for (final l in lines.reversed) Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(l, style: TextStyle(fontSize: 13, color: l.startsWith('You') ? Colors.lightBlueAccent : Colors.white70))),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          IconButton.filledTonal(iconSize: 30, onPressed: phase == CallPhase.connecting ? null : _toggleMute, icon: Icon(_muted ? Icons.mic_off : Icons.mic)),
+          IconButton.filledTonal(iconSize: 30, onPressed: (phase == CallPhase.speaking || phase == CallPhase.thinking) ? _interrupt : null, icon: const Icon(Icons.pan_tool)),
+          IconButton.filled(
+            iconSize: 34,
+            style: IconButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => _end(),
+            icon: const Icon(Icons.call_end),
+          ),
+        ]),
+      ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: phase == CallPhase.setup,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _end();
+      },
+      child: Scaffold(
+        appBar: phase == CallPhase.setup ? AppBar(title: const Text('Offline call')) : null,
+        body: SafeArea(child: phase == CallPhase.setup ? _setup() : _inCall()),
+      ),
+    );
+  }
+}

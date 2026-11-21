@@ -22,6 +22,15 @@ class NativeBridge {
   // totalMb, availMb, freeStorageMb
   static Future<Map<String, dynamic>?> deviceInfo() => _map('deviceInfo');
 
+  // Any native method with optional arguments; returns what the native side answered (or 'error: ...').
+  static Future<dynamic> invoke(String method, [Map<String, dynamic>? args]) async {
+    try {
+      return await _ch.invokeMethod(method, args);
+    } catch (e) {
+      return 'error: $e';
+    }
+  }
+
   static Future<void> call(String method) async {
     try {
       await _ch.invokeMethod(method);
