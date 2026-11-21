@@ -67,7 +67,7 @@ jobs:
           sed -i 's#<application#<application android:largeHeap="true"#' $M
           # The on-device AI can use the phone GPU when the phone has these libraries; the app still works without them.
           sed -i 's#</application>#<uses-native-library android:name="libOpenCL.so" android:required="false"/><uses-native-library android:name="libvndksupport.so" android:required="false"/>\n    </application>#' $M
-          sed -i 's#<application#<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <application#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n    <application#' $M
           sed -i 's#<application#<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n    <application#' $M
           sed -i 's#</application>#<activity android:name="app.omnilink.DashboardActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/><service android:name="app.omnilink.GatewayService" android:exported="false" android:stopWithTask="false"/><receiver android:name="app.omnilink.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n    </application>#' $M
           cat $M
@@ -79,13 +79,16 @@ jobs:
           -keep class com.google.ai.edge.litertlm.** { *; }
           -keep class app.omnilink.** { *; }
           -dontwarn com.google.ai.edge.litertlm.**
+          -keep class org.vosk.** { *; }
+          -keep class com.sun.jna.** { *; }
+          -dontwarn com.sun.jna.**
           EOF2
           K=build_app/android/app/build.gradle.kts
           G=build_app/android/app/build.gradle
           if [ -f "$K" ]; then
-            printf '\ndependencies {\n    implementation("com.google.ai.edge.litertlm:litertlm-android:latest.release")\n}\n' >> "$K"
+            printf '\ndependencies {\n    implementation("com.google.ai.edge.litertlm:litertlm-android:latest.release")\n    implementation("net.java.dev.jna:jna:5.18.1@aar")\n    implementation("com.alphacephei:vosk-android:0.3.75@aar")\n}\n' >> "$K"
           else
-            printf '\ndependencies {\n    implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"\n}\n' >> "$G"
+            printf '\ndependencies {\n    implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"\n    implementation "net.java.dev.jna:jna:5.18.1@aar"\n    implementation "com.alphacephei:vosk-android:0.3.75@aar"\n}\n' >> "$G"
           fi
 
       - name: Turn off the lint check that crashes the release build
@@ -107,14 +110,26 @@ jobs:
         run: |
           flutter pub get
           flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
-      - name: Fallback build (chat and downloads work, on-device engine switched off)
+      - name: Fallback 1 (without offline speech; on-device chat kept)
+        id: fb1
         if: steps.real.outcome == 'failure'
+        continue-on-error: true
         working-directory: build_app
         run: |
-          echo "::warning::The on-device engine did not compile, so this APK was built WITHOUT it. See the log of the previous step."
+          echo "::warning::Offline speech did not compile, so this build has no call feature. See the log of the main build step."
+          A=android/app/src/main/kotlin/app/omnilink
+          cp ../native/stub/Stt.kt $A/Stt.kt
+          sed -i '/vosk-android/d; /net.java.dev.jna/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
+          flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
+      - name: Fallback 2 (chat and downloads work, on-device engine and speech switched off)
+        if: steps.real.outcome == 'failure' && steps.fb1.outcome == 'failure'
+        working-directory: build_app
+        run: |
+          echo "::warning::The on-device engine did not compile, so this APK was built WITHOUT it. See the log of the main build step."
           A=android/app/src/main/kotlin/app/omnilink
           cp ../native/stub/LocalLlm.kt $A/LocalLlm.kt
-          sed -i '/litertlm-android/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
+          cp ../native/stub/Stt.kt $A/Stt.kt
+          sed -i '/litertlm-android/d; /vosk-android/d; /net.java.dev.jna/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
           flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
       - name: Sign with the fixed key
         run: |
