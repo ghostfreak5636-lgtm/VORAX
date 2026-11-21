@@ -12,10 +12,24 @@ import 'native_bridge.dart';
 
 // A hands-free voice call with an AI that runs only on this phone. Nothing here uses the internet:
 // speech to text is Vosk (offline), the brain is an on-device model, the voice is the phone's own text-to-speech.
-const callPrompt = 'You are on a live phone call with the user and you are speaking out loud. '
-    'Talk like a person on the phone: short, natural sentences, usually one to three. '
-    'Never use lists, markdown, emojis or stage directions. If you did not catch something, ask. '
-    'Reply in the language the user speaks.';
+// The instructions for the AI on the call. It is told the real time so it never has to ask for it, and that the words it
+// receives come from speech recognition that mishears, so it must work out what the person meant.
+String callPrompt() {
+  final n = DateTime.now();
+  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  final part = n.hour < 5 ? 'in the middle of the night' : n.hour < 12 ? 'in the morning' : n.hour < 17 ? 'in the afternoon' : n.hour < 21 ? 'in the evening' : 'at night';
+  final hhmm = '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}';
+  return 'You are Vision, a friendly voice assistant on a live phone call, speaking out loud to the user, who lives in South Africa. '
+      'Right now it is ${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]} $hhmm, $part. Use this instead of asking for the time or date.\n'
+      'The user\'s words come from offline speech recognition, which often mishears: it swaps words for ones that sound alike '
+      '(for example "harm" for "hungry"). Work out what the person most likely meant from the whole sentence and from the other possible hearings, '
+      'and answer that. Never point out the misheard word. Only if you truly cannot tell, ask one short question such as "Sorry, did you say ...?".\n'
+      'Be useful straight away: give a concrete answer or suggestion first, then, only if it helps, ask ONE short follow-up question. '
+      'Do not ask for things you already know.\n'
+      'Speak naturally in one to three short sentences. No lists, markdown, emojis or stage directions. Reply in the language the user speaks.\n'
+      'Example: the user says "i am harm do you have any recommendations". You answer: "Sounds like you are hungry. It is late, so something light: scrambled eggs on toast or a cheese toastie. Do you want something quick, or a proper meal?"';
+}
 
 enum CallPhase { setup, connecting, listening, thinking, speaking }
 
@@ -38,7 +52,7 @@ class _CallPageState extends State<CallPage> {
   List<Map<String, dynamic>> models = []; // installed on-device models
   String modelId = '';
   Map<String, dynamic> stt = {};
-  String sttId = 'small-en';
+  String sttId = 'accurate-en';
   String status = '';
   String partial = '';
   String reply = '';
@@ -190,8 +204,9 @@ class _CallPageState extends State<CallPage> {
       if (phase == CallPhase.listening && mounted) setState(() => partial = text);
     } else if (type == 'final') {
       if (phase != CallPhase.listening || _muted) return;
-      if (text.trim().length < 3) return; // background noise
-      _userTurn(text.trim());
+      final parts = text.split('\u0001');
+      if (parts[0].trim().length < 3) return; // background noise
+      _userTurn(parts[0].trim(), parts.length > 1 ? parts[1] : '');
     } else if (type == 'timeout') {
       _listen();
     } else if (type == 'error') {
@@ -225,17 +240,17 @@ class _CallPageState extends State<CallPage> {
     }
   }
 
-  Future<void> _userTurn(String text) async {
+  Future<void> _userTurn(String text, [String alts = '']) async {
     await NativeBridge.call('sttStop');
     if (!mounted || _hangup) return;
     setState(() {
       lines.add('You: $text');
       partial = '';
     });
-    await _respond(text);
+    await _respond(text, alts);
   }
 
-  Future<void> _respond(String userText) async {
+  Future<void> _respond(String userText, [String alts = '']) async {
     _genDone = false;
     _interrupted = false;
     reply = '';
@@ -244,7 +259,11 @@ class _CallPageState extends State<CallPage> {
       status = 'Thinking…';
     });
     history.add({'role': 'user', 'content': userText});
-    final recent = history.length > 10 ? history.sublist(history.length - 10) : history;
+    final recent = (history.length > 10 ? history.sublist(history.length - 10) : history).map((m) => Map<String, String>.from(m)).toList();
+    if (alts.isNotEmpty) {
+      // the AI also sees what else the recogniser thought it heard
+      recent.last['content'] = '${recent.last['content']}\n(speech recognition may have misheard; other possible hearings: ${alts.replaceAll('|', ' / ')})';
+    }
     final client = http.Client();
     _client = client;
     var buf = '';
@@ -256,9 +275,9 @@ class _CallPageState extends State<CallPage> {
           'model': 'local/$modelId',
           'stream': true,
           'max_tokens': 220,
-          'temperature': 0.8,
+          'temperature': 0.6,
           'messages': [
-            {'role': 'system', 'content': callPrompt},
+            {'role': 'system', 'content': callPrompt()},
             ...recent,
           ]
         });
@@ -359,6 +378,23 @@ class _CallPageState extends State<CallPage> {
     _client?.close();
   }
 
+  // When the phone keeps mishearing a word, the person can type it instead.
+  Future<void> _typeInstead() async {
+    final c = TextEditingController();
+    final t = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Type it instead'),
+        content: TextField(controller: c, autofocus: true, textInputAction: TextInputAction.send, onSubmitted: (v) => Navigator.pop(d, v)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(d, c.text), child: const Text('Send')),
+        ],
+      ),
+    );
+    if (t != null && t.trim().isNotEmpty && phase == CallPhase.listening && !_hangup) _userTurn(t.trim());
+  }
+
   Future<void> _toggleMute() async {
     _muted = !_muted;
     if (_muted) {
@@ -418,6 +454,10 @@ class _CallPageState extends State<CallPage> {
         ),
       const SizedBox(height: 16),
       const Text('2. Hearing you (offline)', style: TextStyle(fontWeight: FontWeight.bold)),
+      const Padding(
+        padding: EdgeInsets.symmetric(vertical: 4),
+        child: Text('Download the "more accurate" one: it mishears much less. Tap the circle next to the one to use.', style: TextStyle(fontSize: 13)),
+      ),
       if (!_sttAvailable)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 6),
@@ -429,7 +469,7 @@ class _CallPageState extends State<CallPage> {
             title: Text(m['title'].toString()),
             subtitle: Text(
               m['installed'] == true
-                  ? 'Ready'
+                  ? (m['id'] == 'small-en' ? 'Ready (fast, but mishears more)' : 'Ready')
                   : m['state'] == 'running'
                       ? 'Downloading ${(((m['done'] ?? 0) as num) / 1e6).toStringAsFixed(0)} MB of ${(((m['total'] ?? 1) as num) / 1e6).toStringAsFixed(0)} MB'
                       : m['state'] == 'unpacking'
@@ -512,6 +552,7 @@ class _CallPageState extends State<CallPage> {
         padding: const EdgeInsets.all(16),
         child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
           IconButton.filledTonal(iconSize: 30, onPressed: phase == CallPhase.connecting ? null : _toggleMute, icon: Icon(_muted ? Icons.mic_off : Icons.mic)),
+          IconButton.filledTonal(iconSize: 30, onPressed: phase == CallPhase.listening ? _typeInstead : null, icon: const Icon(Icons.keyboard)),
           IconButton.filledTonal(iconSize: 30, onPressed: (phase == CallPhase.speaking || phase == CallPhase.thinking) ? _interrupt : null, icon: const Icon(Icons.pan_tool)),
           IconButton.filled(
             iconSize: 34,
