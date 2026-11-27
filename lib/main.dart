@@ -821,7 +821,7 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _updateMemory(String userText, String replyText) async {
     if (!memoryOn) return;
     final p = prov;
-    if (p.key.isEmpty || p.isOnDevice || p.control == 'local') return;
+    if (p.key.isEmpty || p.isOnDevice || p.isSmart || p.control == 'local') return; // background memory calls would block the on-device model
     try {
       final base = p.url.replaceAll(RegExp(r'/+$'), '');
       final res = await http.post(

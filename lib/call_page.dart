@@ -53,6 +53,8 @@ class _CallPageState extends State<CallPage> {
   String modelId = '';
   Map<String, dynamic> stt = {};
   String sttId = 'accurate-en';
+  String engine = 'phone'; // 'phone' = the phone's own recognition, 'offline' = Vosk
+  bool phoneOk = false;
   String status = '';
   String partial = '';
   String reply = '';
@@ -93,6 +95,7 @@ class _CallPageState extends State<CallPage> {
         });
         final p = await SharedPreferences.getInstance();
         final saved = p.getString('callModel') ?? '';
+        engine = p.getString('callEngine') ?? 'phone';
         if (mounted) setState(() {
           models = inst;
           if (!inst.any((m) => m['id'] == modelId)) {
@@ -100,6 +103,7 @@ class _CallPageState extends State<CallPage> {
           }
         });
       }
+      phoneOk = (await NativeBridge.invoke('phoneSttAvailable')) == true;
       final raw = await NativeBridge.invoke('sttStatus');
       if (raw is String && raw.startsWith('{')) {
         final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
@@ -114,6 +118,7 @@ class _CallPageState extends State<CallPage> {
 
   bool get _sttReady => ((stt['models'] as List?) ?? const []).any((m) => m['installed'] == true);
   bool get _sttAvailable => stt['available'] != false;
+  bool get _earsReady => engine == 'phone' ? phoneOk : (_sttReady && _sttAvailable);
 
   // ------------------------------------------------------------------ the call
   Future<void> _setupTts() async {
@@ -147,6 +152,7 @@ class _CallPageState extends State<CallPage> {
     if (gw == null || modelId.isEmpty) return;
     final p = await SharedPreferences.getInstance();
     await p.setString('callModel', modelId);
+    await p.setString('callEngine', engine);
     _hangup = false;
     _muted = false;
     seconds = 0;
@@ -207,6 +213,16 @@ class _CallPageState extends State<CallPage> {
       final parts = text.split('\u0001');
       if (parts[0].trim().length < 3) return; // background noise
       _userTurn(parts[0].trim(), parts.length > 1 ? parts[1] : '');
+    } else if (type == 'network') {
+      // the phone's recogniser needs internet and there is none: use the offline one if it is downloaded
+      if (_sttReady && _sttAvailable) {
+        engine = 'offline';
+        if (mounted) setState(() => status = 'No internet for the phone\'s recognition, switched to offline.');
+        NativeBridge.call('sttStop');
+        Future.delayed(const Duration(milliseconds: 400), _listen);
+      } else if (mounted) {
+        setState(() => status = 'The phone\'s recognition needs internet. Hang up and download the offline speech model first.');
+      }
     } else if (type == 'timeout') {
       _listen();
     } else if (type == 'error') {
@@ -230,7 +246,7 @@ class _CallPageState extends State<CallPage> {
       partial = '';
       status = 'Listening…';
     });
-    final r = await NativeBridge.invoke('sttStart', {'id': sttId});
+    final r = await NativeBridge.invoke('sttStart', {'id': sttId, 'engine': engine, 'offlineFirst': true});
     _listenBusy = false;
     if (r == 'permission') {
       _muted = true;
@@ -453,10 +469,24 @@ class _CallPageState extends State<CallPage> {
           onChanged: (v) => setState(() => modelId = v ?? ''),
         ),
       const SizedBox(height: 16),
-      const Text('2. Hearing you (offline)', style: TextStyle(fontWeight: FontWeight.bold)),
-      const Padding(
-        padding: EdgeInsets.symmetric(vertical: 4),
-        child: Text('Download the "more accurate" one: it mishears much less. Tap the circle next to the one to use.', style: TextStyle(fontSize: 13)),
+      const Text('2. Hearing you', style: TextStyle(fontWeight: FontWeight.bold)),
+      RadioListTile<String>(
+        contentPadding: EdgeInsets.zero,
+        value: 'phone',
+        groupValue: engine,
+        onChanged: (v) => setState(() => engine = v ?? engine),
+        title: const Text('The phone\'s own recognition (best)'),
+        subtitle: Text(phoneOk
+            ? 'Same as the keyboard microphone, much more accurate. On some phones it needs internet; then the call switches to the offline one below by itself.'
+            : 'Not available on this phone. Use the offline one.'),
+      ),
+      RadioListTile<String>(
+        contentPadding: EdgeInsets.zero,
+        value: 'offline',
+        groupValue: engine,
+        onChanged: (v) => setState(() => engine = v ?? engine),
+        title: const Text('Offline (works with no signal)'),
+        subtitle: const Text('Less accurate. Download the "more accurate" one below; tap the circle next to the one to use.'),
       ),
       if (!_sttAvailable)
         const Padding(
@@ -505,7 +535,7 @@ class _CallPageState extends State<CallPage> {
         icon: const Icon(Icons.call),
         label: const Text('Start call'),
         style: FilledButton.styleFrom(backgroundColor: Colors.green, minimumSize: const Size.fromHeight(52)),
-        onPressed: (models.isNotEmpty && modelId.isNotEmpty && _sttReady && _sttAvailable) ? _begin : null,
+        onPressed: (models.isNotEmpty && modelId.isNotEmpty && _earsReady) ? _begin : null,
       ),
       const SizedBox(height: 8),
       const Text(
