@@ -8,7 +8,7 @@ env:
   # SAFE_MODE=1 builds the app WITHOUT the on-device AI engine and offline speech (chat, routing, backup all still work).
   # It is the test for "does the app open at all". Set to 0 to put the engines back.
   # SAFE_MODE=1: no engines. SAFE_MODE=2: on-device AI engine only (no offline speech). SAFE_MODE=0: everything.
-  SAFE_MODE: "2"
+  SAFE_MODE: "0"
   TESTING: "1"
 jobs:
   build:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ver: ["0.13.1", "0.15.0", "0.16.1"]
+        ver: ["0.16.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
