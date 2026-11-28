@@ -7,7 +7,8 @@ permissions:
 env:
   # SAFE_MODE=1 builds the app WITHOUT the on-device AI engine and offline speech (chat, routing, backup all still work).
   # It is the test for "does the app open at all". Set to 0 to put the engines back.
-  SAFE_MODE: "1"
+  # SAFE_MODE=1: no engines. SAFE_MODE=2: on-device AI engine only (no offline speech). SAFE_MODE=0: everything.
+  SAFE_MODE: "2"
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -91,12 +92,16 @@ jobs:
       - name: Add the on-device AI library (LiteRT-LM)
         run: |
           set -e
+          A=build_app/android/app/src/main/kotlin/app/omnilink
           if [ "$SAFE_MODE" = "1" ]; then
-            echo "SAFE MODE: no on-device engine, no offline speech"
-            A=build_app/android/app/src/main/kotlin/app/omnilink
+            echo "SAFE MODE 1: no on-device engine, no offline speech"
             cp native/stub/LocalLlm.kt $A/LocalLlm.kt
             cp native/stub/Stt.kt $A/Stt.kt
             exit 0
+          fi
+          if [ "$SAFE_MODE" = "2" ]; then
+            echo "SAFE MODE 2: on-device engine on, offline speech off"
+            cp native/stub/Stt.kt $A/Stt.kt
           fi
           cat >> build_app/android/app/proguard-rules.pro <<'EOF2'
           -keep class com.google.ai.edge.litertlm.** { *; }
@@ -112,6 +117,9 @@ jobs:
             printf '\ndependencies {\n    implementation("com.google.ai.edge.litertlm:litertlm-android:latest.release")\n    implementation("net.java.dev.jna:jna:5.18.1@aar")\n    implementation("com.alphacephei:vosk-android:0.3.75@aar")\n}\n' >> "$K"
           else
             printf '\ndependencies {\n    implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"\n    implementation "net.java.dev.jna:jna:5.18.1@aar"\n    implementation "com.alphacephei:vosk-android:0.3.75@aar"\n}\n' >> "$G"
+          fi
+          if [ "$SAFE_MODE" = "2" ]; then
+            sed -i '/vosk-android/d; /net.java.dev.jna/d' "$K" "$G" 2>/dev/null || true
           fi
 
       - name: Turn off the lint check that crashes the release build
