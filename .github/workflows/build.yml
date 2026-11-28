@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+env:
+  # SAFE_MODE=1 builds the app WITHOUT the on-device AI engine and offline speech (chat, routing, backup all still work).
+  # It is the test for "does the app open at all". Set to 0 to put the engines back.
+  SAFE_MODE: "1"
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -87,6 +91,13 @@ jobs:
       - name: Add the on-device AI library (LiteRT-LM)
         run: |
           set -e
+          if [ "$SAFE_MODE" = "1" ]; then
+            echo "SAFE MODE: no on-device engine, no offline speech"
+            A=build_app/android/app/src/main/kotlin/app/omnilink
+            cp native/stub/LocalLlm.kt $A/LocalLlm.kt
+            cp native/stub/Stt.kt $A/Stt.kt
+            exit 0
+          fi
           cat >> build_app/android/app/proguard-rules.pro <<'EOF2'
           -keep class com.google.ai.edge.litertlm.** { *; }
           -keep class app.omnilink.** { *; }
