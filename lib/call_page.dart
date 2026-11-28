@@ -58,7 +58,8 @@ class _CallPageState extends State<CallPage> {
   Map<String, dynamic> stt = {};
   String sttId = 'accurate-en';
   String engine = 'phone'; // 'phone' = the phone's own recognition, 'offline' = Vosk
-  bool phoneOk = false;
+  bool phoneOk = false, _engineLoaded = false;
+  String cloudKey = '', cloudModel = 'gemini-3.8-flash';
   String status = '';
   String partial = '';
   String reply = '';
@@ -99,7 +100,10 @@ class _CallPageState extends State<CallPage> {
         });
         final p = await SharedPreferences.getInstance();
         final saved = p.getString('callModel') ?? '';
-        engine = p.getString('callEngine') ?? 'phone';
+        if (!_engineLoaded) {
+          engine = p.getString('callEngine') ?? 'cloud';
+          _engineLoaded = true;
+        }
         if (mounted) setState(() {
           models = inst;
           if (!inst.any((m) => m['id'] == modelId)) {
@@ -107,8 +111,24 @@ class _CallPageState extends State<CallPage> {
           }
         });
       }
+      try {
+        final p2 = await SharedPreferences.getInstance();
+        final pj = p2.getString('providers');
+        if (pj != null) {
+          for (final e in (jsonDecode(pj) as List)) {
+            final m = Map<String, dynamic>.from(e as Map);
+            if ((m['url'] ?? '').toString().contains('generativelanguage') && (m['key'] ?? '').toString().isNotEmpty) {
+              cloudKey = m['key'].toString();
+              final md = (m['model'] ?? '').toString();
+              if (md.startsWith('gemini')) cloudModel = md;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
       phoneOk = (await NativeBridge.invoke('phoneSttAvailable')) == true;
       if (!phoneOk && engine == 'phone') engine = 'offline';
+      if (engine == 'cloud' && cloudKey.isEmpty) engine = 'offline';
       final raw = await NativeBridge.invoke('sttStatus');
       if (raw is String && raw.startsWith('{')) {
         final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
@@ -123,7 +143,7 @@ class _CallPageState extends State<CallPage> {
 
   bool get _sttReady => ((stt['models'] as List?) ?? const []).any((m) => m['installed'] == true);
   bool get _sttAvailable => stt['available'] != false;
-  bool get _earsReady => engine == 'phone' ? phoneOk : (_sttReady && _sttAvailable);
+  bool get _earsReady => engine == 'cloud' ? cloudKey.isNotEmpty : engine == 'phone' ? phoneOk : (_sttReady && _sttAvailable);
 
   // ------------------------------------------------------------------ the call
   Future<void> _setupTts() async {
@@ -246,6 +266,73 @@ class _CallPageState extends State<CallPage> {
     }
   }
 
+  // Records one sentence on the phone, then has Gemini write down exactly what was said.
+  Future<void> _listenCloud() async {
+    final r = await NativeBridge.invoke('recCapture');
+    _listenBusy = false;
+    if (_hangup) return;
+    if (r == 'permission') {
+      _muted = true;
+      if (mounted) setState(() => status = 'Allow the microphone in the pop-up, then tap the mic button.');
+      return;
+    }
+    if (r is! String || r.startsWith('error')) {
+      if (mounted) setState(() => status = r.toString());
+      Future.delayed(const Duration(seconds: 2), _listen);
+      return;
+    }
+    if (_muted) return;
+    if (r.isEmpty) {
+      _listen(); // nothing was said
+      return;
+    }
+    if (mounted) setState(() => status = 'Understanding…');
+    String text = '';
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$cloudModel:generateContent?key=$cloudKey'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {
+                      'text': 'Transcribe this audio exactly as spoken. The speaker is from South Africa and speaks English. '
+                          'Reply with only the words spoken, nothing else. If there is no clear speech, reply with nothing.'
+                    },
+                    {
+                      'inline_data': {'mime_type': 'audio/wav', 'data': r}
+                    }
+                  ]
+                }
+              ]
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode >= 400) throw 'Error ${resp.statusCode}';
+      final j = jsonDecode(utf8.decode(resp.bodyBytes));
+      final parts = (j['candidates'][0]['content']['parts'] as List);
+      text = parts.map((e) => (e['text'] ?? '').toString()).join(' ').trim();
+    } catch (e) {
+      // no internet or a Gemini problem: carry on with the offline recogniser
+      if (_hangup) return;
+      if (_sttReady && _sttAvailable) {
+        engine = 'offline';
+        if (mounted) setState(() => status = 'Could not reach Gemini, switched to offline hearing.');
+        Future.delayed(const Duration(milliseconds: 400), _listen);
+      } else if (mounted) {
+        setState(() => status = 'Could not reach Gemini ($e). Type with the keyboard button instead.');
+      }
+      return;
+    }
+    if (text.length < 2) {
+      _listen();
+      return;
+    }
+    _userTurn(text);
+  }
+
   void _armJoin() {
     _joinTimer?.cancel();
     _joinTimer = Timer(const Duration(milliseconds: 1800), () {
@@ -272,6 +359,10 @@ class _CallPageState extends State<CallPage> {
       partial = '';
       status = 'Listening…';
     });
+    if (engine == 'cloud') {
+      _listenCloud();
+      return;
+    }
     final r = await NativeBridge.invoke('sttStart', {'id': sttId, 'engine': engine, 'offlineFirst': true});
     _listenBusy = false;
     if (r == 'permission') {
@@ -457,6 +548,7 @@ class _CallPageState extends State<CallPage> {
     _q.clear();
     _client?.close();
     NativeBridge.call('sttStop');
+    NativeBridge.call('recCancel');
     NativeBridge.invoke('keepAwake', {'on': false});
     try {
       await tts.stop();
@@ -497,6 +589,16 @@ class _CallPageState extends State<CallPage> {
         ),
       const SizedBox(height: 16),
       const Text('2. Hearing you', style: TextStyle(fontWeight: FontWeight.bold)),
+      RadioListTile<String>(
+        contentPadding: EdgeInsets.zero,
+        value: 'cloud',
+        groupValue: engine,
+        onChanged: (v) => setState(() => engine = v ?? engine),
+        title: const Text('Gemini hearing (most accurate, needs internet)'),
+        subtitle: Text(cloudKey.isNotEmpty
+            ? 'Your voice is sent to Gemini to turn into text. Far better with accents and technical words. If the internet drops, the call switches to the offline one by itself.'
+            : 'Needs your Gemini key saved as a provider in the app.'),
+      ),
       RadioListTile<String>(
         contentPadding: EdgeInsets.zero,
         value: 'phone',
