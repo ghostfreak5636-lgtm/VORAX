@@ -9,9 +9,14 @@ env:
   # It is the test for "does the app open at all". Set to 0 to put the engines back.
   # SAFE_MODE=1: no engines. SAFE_MODE=2: on-device AI engine only (no offline speech). SAFE_MODE=0: everything.
   SAFE_MODE: "2"
+  TESTING: "1"
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ver: ["0.13.1", "0.15.0", "0.16.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -79,15 +84,17 @@ jobs:
 
       # TEST BUILD: installs next to your real app as "Vision Beta" (different app id), so it can never touch your data.
       # Once it is proven to launch, delete this step and the next build will update the real app again.
-      - name: Make this a side-by-side test app
+      - name: Make this a side-by-side test app (one per LiteRT-LM version)
         run: |
+          V="${{ matrix.ver }}"
+          S="b${V//./}"
           for G in build_app/android/app/build.gradle.kts build_app/android/app/build.gradle; do
             if [ -f "$G" ]; then
-              sed -i 's/applicationId = "com.example.ai_coder"/applicationId = "com.example.ai_coder.beta"/; s/applicationId "com.example.ai_coder"/applicationId "com.example.ai_coder.beta"/' "$G"
+              sed -i "s/applicationId = \"com.example.ai_coder\"/applicationId = \"com.example.ai_coder.$S\"/; s/applicationId \"com.example.ai_coder\"/applicationId \"com.example.ai_coder.$S\"/" "$G"
               grep -n "applicationId" "$G"
             fi
           done
-          sed -i 's#android:label="[^"]*"#android:label="Vision Beta"#' build_app/android/app/src/main/AndroidManifest.xml
+          sed -i "s#android:label=\"[^\"]*\"#android:label=\"Vision $V\"#" build_app/android/app/src/main/AndroidManifest.xml
 
       - name: Add the on-device AI library (LiteRT-LM)
         run: |
@@ -114,9 +121,9 @@ jobs:
           K=build_app/android/app/build.gradle.kts
           G=build_app/android/app/build.gradle
           if [ -f "$K" ]; then
-            printf '\ndependencies {\n    implementation("com.google.ai.edge.litertlm:litertlm-android:latest.release")\n    implementation("net.java.dev.jna:jna:5.18.1@aar")\n    implementation("com.alphacephei:vosk-android:0.3.75@aar")\n}\n' >> "$K"
+            printf '\ndependencies {\n    implementation("com.google.ai.edge.litertlm:litertlm-android:${{ matrix.ver }}")\n    implementation("net.java.dev.jna:jna:5.18.1@aar")\n    implementation("com.alphacephei:vosk-android:0.3.75@aar")\n}\n' >> "$K"
           else
-            printf '\ndependencies {\n    implementation "com.google.ai.edge.litertlm:litertlm-android:latest.release"\n    implementation "net.java.dev.jna:jna:5.18.1@aar"\n    implementation "com.alphacephei:vosk-android:0.3.75@aar"\n}\n' >> "$G"
+            printf '\ndependencies {\n    implementation "com.google.ai.edge.litertlm:litertlm-android:${{ matrix.ver }}"\n    implementation "net.java.dev.jna:jna:5.18.1@aar"\n    implementation "com.alphacephei:vosk-android:0.3.75@aar"\n}\n' >> "$G"
           fi
           if [ "$SAFE_MODE" = "2" ]; then
             sed -i '/vosk-android/d; /net.java.dev.jna/d' "$K" "$G" 2>/dev/null || true
@@ -153,7 +160,7 @@ jobs:
           sed -i '/vosk-android/d; /net.java.dev.jna/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
           flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
       - name: Fallback 2 (chat and downloads work, on-device engine and speech switched off)
-        if: steps.real.outcome == 'failure' && steps.fb1.outcome == 'failure'
+        if: steps.real.outcome == 'failure' && steps.fb1.outcome == 'failure' && env.TESTING != '1'
         working-directory: build_app
         run: |
           echo "::warning::The on-device engine did not compile, so this APK was built WITHOUT it. See the log of the main build step."
@@ -175,14 +182,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="build-${{ github.run_number }}"
+          TAG="build-${{ github.run_number }}-${{ matrix.ver }}"
           cp vorax-signed.apk Vision-$TAG.apk
-          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }}" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}"
+          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }} (LiteRT-LM ${{ matrix.ver }})" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}"
           # keep only the 3 newest releases so the repository stays small
-          gh release list --limit 100 --json tagName --jq '.[3:][].tagName' | while read T; do gh release delete "$T" --cleanup-tag -y || true; done
+          gh release list --limit 100 --json tagName --jq '.[12:][].tagName' | while read T; do gh release delete "$T" --cleanup-tag -y || true; done
       - uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: vision-apk
+          name: vision-apk-${{ matrix.ver }}
           path: vorax-signed.apk
           retention-days: 1
