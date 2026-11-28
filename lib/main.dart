@@ -682,6 +682,72 @@ class _ChatPageState extends State<ChatPage> {
     scroll.addListener(_onScroll);
   }
 
+  // Backup: everything the app saved (chats, providers, API keys, settings) as text on the clipboard.
+  Future<void> openBackup() async {
+    await showDialog(
+      context: context,
+      builder: (dc) => AlertDialog(
+        title: const Text('Backup and restore'),
+        content: const Text(
+            'Copy backup puts all your chats, providers and API keys on the clipboard as text. Paste it into a private note or message to yourself. '
+            'It contains your API keys, so keep it private.\n\nRestore reads that text back from the clipboard.'),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(dc);
+              try {
+                final p = await SharedPreferences.getInstance();
+                final m = <String, dynamic>{};
+                for (final k in p.getKeys()) {
+                  m[k] = p.get(k);
+                }
+                await Clipboard.setData(ClipboardData(text: 'VISION-BACKUP-1\n${jsonEncode(m)}'));
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Backup copied (${m.length} items). Paste it somewhere safe.')));
+              } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Backup failed: $e')));
+              }
+            },
+            child: const Text('Copy backup'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(dc);
+              try {
+                final c = (await Clipboard.getData('text/plain'))?.text ?? '';
+                if (!c.startsWith('VISION-BACKUP-1')) throw 'The clipboard does not hold a backup';
+                final m = Map<String, dynamic>.from(jsonDecode(c.substring(c.indexOf('\n') + 1)) as Map);
+                final p = await SharedPreferences.getInstance();
+                for (final e in m.entries) {
+                  final v = e.value;
+                  if (v is String) {
+                    await p.setString(e.key, v);
+                  } else if (v is bool) {
+                    await p.setBool(e.key, v);
+                  } else if (v is int) {
+                    await p.setInt(e.key, v);
+                  } else if (v is double) {
+                    await p.setDouble(e.key, v);
+                  } else if (v is List) {
+                    await p.setStringList(e.key, v.map((x) => x.toString()).toList());
+                  }
+                }
+                await _load();
+                if (mounted) {
+                  setState(() {});
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restored ${m.length} items.')));
+                }
+              } catch (e) {
+                if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restore failed: $e')));
+              }
+            },
+            child: const Text('Restore from clipboard'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(dc), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
     final provJson = p.getString('providers');
@@ -2114,6 +2180,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'settings':
                   openSettings();
                   break;
+                case 'backup':
+                  openBackup();
+                  break;
                 case 'phone':
                   openPhoneMenu();
                   break;
@@ -2131,6 +2200,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory'))),
               PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),
               PopupMenuItem(value: 'world', child: ListTile(leading: Icon(Icons.villa_outlined), title: Text('AI World'))),
+              PopupMenuItem(value: 'backup', child: ListTile(leading: Icon(Icons.save_alt), title: Text('Backup and restore'))),
               PopupMenuItem(value: 'settings', child: ListTile(leading: Icon(Icons.settings), title: Text('Settings'))),
             ],
           ),

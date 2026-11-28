@@ -104,6 +104,7 @@ class _CallPageState extends State<CallPage> {
         });
       }
       phoneOk = (await NativeBridge.invoke('phoneSttAvailable')) == true;
+      if (!phoneOk && engine == 'phone') engine = 'offline';
       final raw = await NativeBridge.invoke('sttStatus');
       if (raw is String && raw.startsWith('{')) {
         final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
