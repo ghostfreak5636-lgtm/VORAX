@@ -58,7 +58,7 @@ class _CallPageState extends State<CallPage> {
   Map<String, dynamic> stt = {};
   String sttId = 'accurate-en';
   String engine = 'phone'; // 'phone' = the phone's own recognition, 'offline' = Vosk
-  bool phoneOk = false, _engineLoaded = false;
+  bool phoneOk = false, _engineLoaded = false, _fallbackDone = false;
   String cloudKey = '', cloudModel = 'gemini-3.8-flash';
   String status = '';
   String partial = '';
@@ -127,8 +127,12 @@ class _CallPageState extends State<CallPage> {
         }
       } catch (_) {}
       phoneOk = (await NativeBridge.invoke('phoneSttAvailable')) == true;
-      if (!phoneOk && engine == 'phone') engine = 'offline';
-      if (engine == 'cloud' && cloudKey.isEmpty) engine = 'offline';
+      if (!_fallbackDone) {
+        // only on the first look: a saved choice that cannot work here falls back to offline; after that the person's own choice stays
+        _fallbackDone = true;
+        if (!phoneOk && engine == 'phone') engine = 'offline';
+        if (engine == 'cloud' && cloudKey.isEmpty) engine = 'offline';
+      }
       final raw = await NativeBridge.invoke('sttStatus');
       if (raw is String && raw.startsWith('{')) {
         final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
