@@ -25,6 +25,9 @@ String callPrompt() {
       'The user\'s words come from offline speech recognition, which often mishears: it swaps words for ones that sound alike '
       '(for example "harm" for "hungry"). Work out what the person most likely meant from the whole sentence and from the other possible hearings, '
       'and answer that. Never point out the misheard word. Only if you truly cannot tell, ask one short question such as "Sorry, did you say ...?".\n'
+      'Often only a few real words survive, e.g. "it makes pit see him healthy to explode" can mean "why does potassium and chlorine explode". '
+      'Pick out the words that make sense together (names of things, science, money, tech), build the most likely question from them, '
+      'and answer that question directly. Do not answer the garbled words literally and do not change the subject.\n'
       'Be useful straight away: give a concrete answer or suggestion first, then, only if it helps, ask ONE short follow-up question. '
       'Do not ask for things you already know.\n'
       'Speak naturally in one to three short sentences. No lists, markdown, emojis or stage directions. Reply in the language the user speaks.\n'
@@ -46,7 +49,8 @@ class _CallPageState extends State<CallPage> {
   Gateway? gw;
   final tts = FlutterTts();
   StreamSubscription? _sub;
-  Timer? _poll, _clock;
+  Timer? _poll, _clock, _joinTimer;
+  String _joined = '', _joinedAlts = '';
   http.Client? _client;
 
   List<Map<String, dynamic>> models = []; // installed on-device models
@@ -209,11 +213,21 @@ class _CallPageState extends State<CallPage> {
     final text = (e['text'] ?? '').toString();
     if (type == 'partial') {
       if (phase == CallPhase.listening && mounted) setState(() => partial = text);
+      // still talking: hold back what was already heard so a sentence is not cut into pieces
+      if (_joined.isNotEmpty) _armJoin();
     } else if (type == 'final') {
       if (phase != CallPhase.listening || _muted) return;
       final parts = text.split('\u0001');
       if (parts[0].trim().length < 3) return; // background noise
-      _userTurn(parts[0].trim(), parts.length > 1 ? parts[1] : '');
+      if (engine == 'phone') {
+        _userTurn(parts[0].trim(), parts.length > 1 ? parts[1] : '');
+      } else {
+        // the offline recogniser ends a piece at every small pause; wait for a real pause, then send the whole sentence
+        _joined = _joined.isEmpty ? parts[0].trim() : '$_joined ${parts[0].trim()}';
+        _joinedAlts = parts.length > 1 ? parts[1] : '';
+        if (mounted) setState(() => partial = _joined);
+        _armJoin();
+      }
     } else if (type == 'network') {
       // the phone's recogniser needs internet and there is none: use the offline one if it is downloaded
       if (_sttReady && _sttAvailable) {
@@ -230,6 +244,17 @@ class _CallPageState extends State<CallPage> {
       if (mounted) setState(() => status = 'Microphone problem: $text');
       Future.delayed(const Duration(seconds: 2), _listen);
     }
+  }
+
+  void _armJoin() {
+    _joinTimer?.cancel();
+    _joinTimer = Timer(const Duration(milliseconds: 1800), () {
+      final t = _joined, a = _joinedAlts;
+      _joined = '';
+      _joinedAlts = '';
+      if (t.isEmpty || _hangup || _muted || phase != CallPhase.listening) return;
+      _userTurn(t, a);
+    });
   }
 
   Future<void> _listen() async {
@@ -428,6 +453,7 @@ class _CallPageState extends State<CallPage> {
     _hangup = true;
     _sub?.cancel();
     _clock?.cancel();
+    _joinTimer?.cancel();
     _q.clear();
     _client?.close();
     NativeBridge.call('sttStop');
