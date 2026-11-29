@@ -20,18 +20,11 @@ String callPrompt() {
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   final part = n.hour < 5 ? 'in the middle of the night' : n.hour < 12 ? 'in the morning' : n.hour < 17 ? 'in the afternoon' : n.hour < 21 ? 'in the evening' : 'at night';
   final hhmm = '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}';
-  return 'You are Vision, a friendly voice assistant on a live phone call, speaking out loud to the user, who lives in South Africa. '
-      'Right now it is ${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]} $hhmm, $part. Use this instead of asking for the time or date.\n'
-      'The user\'s words come from offline speech recognition, which often mishears: it swaps words for ones that sound alike '
-      '(for example "harm" for "hungry"). Work out what the person most likely meant from the whole sentence and from the other possible hearings, '
-      'and answer that. Never point out the misheard word. Only if you truly cannot tell, ask one short question such as "Sorry, did you say ...?".\n'
-      'Often only a few real words survive, e.g. "it makes pit see him healthy to explode" can mean "why does potassium and chlorine explode". '
-      'Pick out the words that make sense together (names of things, science, money, tech), build the most likely question from them, '
-      'and answer that question directly. Do not answer the garbled words literally and do not change the subject.\n'
-      'Be useful straight away: give a concrete answer or suggestion first, then, only if it helps, ask ONE short follow-up question. '
-      'Do not ask for things you already know.\n'
-      'Speak naturally in one to three short sentences. No lists, markdown, emojis or stage directions. Reply in the language the user speaks.\n'
-      'Example: the user says "i am harm do you have any recommendations". You answer: "Sounds like you are hungry. It is late, so something light: scrambled eggs on toast or a cheese toastie. Do you want something quick, or a proper meal?"';
+  // Kept short on purpose: on a phone every word of instructions is read again before each answer, so a long prompt means a slow reply.
+  return 'You are Vision, a voice assistant on a live call with a user in South Africa. Now: ${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]} $hhmm, $part. '
+      'The user\'s words come from speech recognition that mishears and drops words. Find the few real words, work out the most likely question, and answer it directly; '
+      'never mention the mishearing. Example: "it makes pit see him healthy to explode" means "why does potassium and chlorine explode". '
+      'Answer first, in one to three short spoken sentences, no lists or markdown. Ask a question back only if you truly cannot tell what was meant. Reply in the user\'s language.';
 }
 
 enum CallPhase { setup, connecting, listening, thinking, speaking }
@@ -405,7 +398,7 @@ class _CallPageState extends State<CallPage> {
       status = 'Thinking…';
     });
     history.add({'role': 'user', 'content': userText});
-    final recent = (history.length > 10 ? history.sublist(history.length - 10) : history).map((m) => Map<String, String>.from(m)).toList();
+    final recent = (history.length > 6 ? history.sublist(history.length - 6) : history).map((m) => Map<String, String>.from(m)).toList();
     if (alts.isNotEmpty) {
       // the AI also sees what else the recogniser thought it heard
       recent.last['content'] = '${recent.last['content']}\n(speech recognition may have misheard; other possible hearings: ${alts.replaceAll('|', ' / ')})';
@@ -414,13 +407,14 @@ class _CallPageState extends State<CallPage> {
     _client = client;
     var buf = '';
     var full = '';
+    var firstOut = false;
     try {
       final req = http.Request('POST', Uri.parse('${gw!.root}/v1/chat/completions'))
         ..headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${gw!.apiKey}'})
         ..body = jsonEncode({
           'model': 'local/$modelId',
           'stream': true,
-          'max_tokens': 220,
+          'max_tokens': 120,
           'temperature': 0.6,
           'messages': [
             {'role': 'system', 'content': callPrompt()},
@@ -454,8 +448,18 @@ class _CallPageState extends State<CallPage> {
         var m = RegExp(r'[.!?…\n]+\s').firstMatch(buf);
         while (m != null) {
           _enqueue(buf.substring(0, m.end));
+          firstOut = true;
           buf = buf.substring(m.end);
           m = RegExp(r'[.!?…\n]+\s').firstMatch(buf);
+        }
+        if (!firstOut && buf.length > 28) {
+          // start talking at the first natural pause instead of waiting for a full sentence
+          final i = buf.indexOf(', ', 14);
+          if (i > 0) {
+            _enqueue(buf.substring(0, i + 2));
+            buf = buf.substring(i + 2);
+            firstOut = true;
+          }
         }
         if (buf.length > 180) {
           final i = buf.lastIndexOf(', ');
