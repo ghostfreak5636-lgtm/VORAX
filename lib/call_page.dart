@@ -126,6 +126,15 @@ class _CallPageState extends State<CallPage> {
           }
         }
       } catch (_) {}
+      if (cloudKey.isEmpty) {
+        // the key may have been linked in the OMNILINK dashboard instead
+        final g = await NativeBridge.invoke('geminiKey');
+        if (g is String && g.contains('|') && !g.startsWith('error')) {
+          final i = g.indexOf('|');
+          cloudKey = g.substring(0, i);
+          if (g.length > i + 1) cloudModel = g.substring(i + 1);
+        }
+      }
       phoneOk = (await NativeBridge.invoke('phoneSttAvailable')) == true;
       if (!_fallbackDone) {
         // only on the first look: a saved choice that cannot work here falls back to offline; after that the person's own choice stays
