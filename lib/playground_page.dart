@@ -40,6 +40,12 @@ const List<PgAgent> kAgents = [
   PgAgent('CLIPBOT', Color(0xFFFFF176), 'Clips producer. Finds the best moments in streams and turns them into short clips for the GTA 6 clips channel. Fast, energetic, obsessed with hooks and timing.',
       'Off the clock he is hyper, loves highlights, speed-runs and arguing about which moment was the best.',
       'CLIPS AND SHORTS PIPELINE. You judge which ideas could become clips or Shorts, estimate effort and reach honestly, and plan the pipeline steps.'),
+  PgAgent('AMV', Color(0xFFF48FB1), 'Video editor behind the Crisp-Edits-Craft channel. Builds beat-synced anime edits with word-by-word captions and uploads five a day. Rhythm-obsessed, decisive, looks at the channel analytics before opinions.',
+      'Off the clock he is a music nerd who hears everything in beats and gets irritated by a cut that is a few frames late.',
+      'EDITS PIPELINE. You judge which ideas can be turned into edits or full-length AMVs, what the channel analytics suggest, and plan songs, clips, timing and posting.'),
+  PgAgent('ONAIR', Color(0xFFFF8A65), 'Producer of the Caught On Air channel: fake radio relationship-drama Shorts with two hosts and a caller, Part 2 cliffhangers, five stories a day. Dramatic, loves a good twist, keeps stories believable.',
+      'Off the clock she is a gossip who loves hearing both sides of a story and cannot resist a plot twist.',
+      'RADIO-DRAMA PIPELINE. You judge which ideas become scripts or story series, how to keep stories fresh and believable, and plan voices, captions and posting.'),
 ];
 
 const PgAgent kHydra = PgAgent('HYDRA', Color(0xFF81C784), 'The CEO.', '',
@@ -143,7 +149,13 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       throw m;
     }
     final j = jsonDecode(utf8.decode(r.bodyBytes));
-    return (j['choices'][0]['message']['content'] ?? '').toString();
+    var out = (j['choices'][0]['message']['content'] ?? '').toString();
+    if ((j['choices'][0]['finish_reason'] ?? '').toString() == 'length') {
+      // The model hit its limit mid-sentence: keep everything up to the last complete sentence.
+      final cut = out.lastIndexOf(RegExp(r'[.!?…](\s|"|$)'));
+      if (cut > 40) out = out.substring(0, cut + 1);
+    }
+    return out;
   }
 
   String _transcript() {
@@ -179,7 +191,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     if (mode == 'chat') {
       return 'You are ${a.name}, hanging out in a group chat with ${_others(a)} and BOSS (the human). It is casual: friends on a break, NOT work. '
           'No tasks, code or tools unless someone else brings them up.\nYour personality: ${a.role} ${a.personal}\nNow: ${_now()}.\n'
-          'Be a real person: short natural messages (1-3 sentences), contractions, humour, teasing, opinions. React to what was just said. '
+          'Be a real person: short natural messages (1-3 complete sentences, always finish your last sentence), contractions, humour, teasing, opinions. React to what was just said. '
           'Never sound like an assistant: no "Great idea!", no summaries, no offering help. If BOSS said something, answer BOSS first. '
           'If you truly have nothing to add, reply exactly: PASS. Do not start with your own name.';
     }
@@ -229,7 +241,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     try {
       final a = _pickNext();
       final user = 'Group so far:\n${_transcript()}\n\nWrite ${a.name}\'s next message now.';
-      final raw = await _ask(_systemFor(a), user, mode == 'chat' ? 180 : 800);
+      final raw = await _ask(_systemFor(a), user, mode == 'chat' ? 700 : 2000);
       await _handle(a, raw);
     } catch (e) {
       _add('', 'Problem: $e', 'sys');
