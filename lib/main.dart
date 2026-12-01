@@ -17,6 +17,7 @@ import 'native_bridge.dart';
 import 'call_page.dart';
 import 'local_models_page.dart';
 import 'smart_routing_page.dart';
+import 'playground_page.dart';
 
 void main() => runApp(const App());
 
@@ -2171,6 +2172,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'providers':
                   openProviders();
                   break;
+                case 'playground':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const PlaygroundPage()));
+                  break;
                 case 'smart':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const SmartRoutingPage()));
                   break;
@@ -2195,6 +2199,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'call', child: ListTile(leading: Icon(Icons.call), title: Text('Offline call'))),
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
               PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
+              PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
               PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory'))),
