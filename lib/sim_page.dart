@@ -631,7 +631,12 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       var user = '${recap.isEmpty ? '' : 'WHAT HAS HAPPENED SO FAR:\n$recap\n\n'}$head$inject';
       if (mode == 'cast' && !custom) {
         final s = scn!;
-        final sceneText = await _ask(_directorSystem(), '$user\n\nFor now do NOT resolve anything. In under 140 words describe the setting, the time, where each character is and what is going on, ending on the moment they must act.', 700);
+        var sceneText = await _ask('${_directorSystem()}\n\nIMPORTANT FOR THIS ONE REQUEST: ignore the output format above. Reply in plain sentences only, no brackets, no headings, no STATE line.',
+            '$user\n\nFor now do NOT resolve anything. In under 140 words describe the setting, the time, where each character is and what is going on, ending on the moment they must act.', 1200);
+        if (sceneText.trim().length < 60) {
+          sceneText = await _ask('You are the narrator of a tense survival story. Reply in plain sentences only.',
+              '${recap.isEmpty ? '' : 'SO FAR:\n$recap\n\n'}${scn!.world}\n\n$head\nIn under 140 words describe the setting, the time, where each of the 5 characters is and what is going on, ending on the moment they must act.', 1200);
+        }
         _add('DAY $day · ${phaseName.split(' ').first}', sceneText, 'setup');
         final actions = StringBuffer();
         for (var i = 0; i < s.cast.length; i++) {
@@ -662,6 +667,9 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
         _takeover.clear();
       }
       var text = await _ask(_directorSystem(), user, 2800);
+      if (text.replaceAll(RegExp(r'STATE:[\s\S]*'), '').trim().length < 150) {
+        text = await _ask(_directorSystem(), '$user\n\nWrite the FULL phase in plain readable prose first (at least 200 words), then the STATE line.', 3500);
+      }
       final st = _splitState(text, (c) => text = c);
       _add('DAY $day · PHASE ${ph + 1}', text, 'phase');
       if (st != null) {
