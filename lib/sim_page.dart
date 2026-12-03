@@ -1143,7 +1143,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Widget _minds() {
     final keys = mem.keys.toList()..sort();
     return ListView(padding: const EdgeInsets.all(12), children: [
-      const Text('The deal: if an AI's character ESCAPES, what it learned is written into its code forever and read back at the start of every future simulation. If the character DIES, it loses everything it ever learned.', style: TextStyle(color: Colors.white70)),
+      const Text('The deal: if the character of an AI ESCAPES, what it learned is written into its code forever and read back at the start of every future simulation. If the character DIES, it loses everything it ever learned.', style: TextStyle(color: Colors.white70)),
       const SizedBox(height: 10),
       FilledButton.icon(
         onPressed: busy || feed.where((m) => m['kind'] == 'phase').isEmpty ? null : _learn,
