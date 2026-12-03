@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
@@ -160,13 +162,119 @@ const List<Scenario> kScenarios = [
   ),
 ];
 
+class Loc {
+  final String name;
+  final double x, y;
+  const Loc(this.name, this.x, this.y);
+}
+
+// Where things happen in each world (positions on the Watch map, 0 to 1)
+const Map<String, List<Loc>> kMaps = {
+  'from': [Loc('Diner', .5, .45), Loc('Sheriff Office', .2, .22), Loc('Colony House', .8, .2), Loc('Church', .22, .72), Loc('Forest Edge', .82, .72), Loc('Main Street', .5, .85), Loc('Water Tower', .5, .12)],
+  'arena': [Loc('Cornucopia', .5, .5), Loc('Marsh', .2, .72), Loc('Forest', .22, .25), Loc('Burned City', .8, .27), Loc('Cliffs', .82, .74), Loc('Safe Zone Edge', .5, .12)],
+  'dungeon': [Loc('Stairs', .5, .1), Loc('Great Hall', .22, .32), Loc('Trap Corridor', .78, .32), Loc('Crypt', .2, .62), Loc('Library', .8, .62), Loc('Warden Room', .5, .88)],
+  'mansion': [Loc('Dining Room', .5, .5), Loc('Study', .2, .22), Loc('Kitchen', .8, .22), Loc('Library', .22, .75), Loc('Cellar', .8, .78), Loc('Garden', .5, .9)],
+  'station': [Loc('Mess Hall', .5, .5), Loc('Bridge', .5, .12), Loc('Engine Room', .2, .72), Loc('Lab', .8, .3), Loc('Cargo Pod Bay', .8, .78), Loc('Airlock', .2, .28)],
+  'island': [Loc('Beach', .5, .86), Loc('Shelter', .5, .5), Loc('Stream', .2, .3), Loc('Jungle', .8, .22), Loc('Cliffs', .82, .7), Loc('Fire Pit', .22, .72)],
+  'heist': [Loc('Van', .13, .5), Loc('Lobby', .4, .25), Loc('Guard Room', .4, .75), Loc('Vault Floor', .68, .5), Loc('Vault', .88, .5), Loc('Roof', .66, .12)],
+};
+
+const List<Color> kCharColors = [Color(0xFF4FC3F7), Color(0xFFFFB74D), Color(0xFFBA68C8), Color(0xFF4DB6AC), Color(0xFFF48FB1), Color(0xFFFFF176)];
+
+class _MapPainter extends CustomPainter {
+  final List<Loc> locs;
+  final List<String> names;
+  final Map chars;
+  final Map<String, Offset> from, to;
+  final double t;
+  final List<String> statuses;
+  _MapPainter(this.locs, this.names, this.chars, this.from, this.to, this.t, this.statuses);
+
+  TextPainter _tp(String s, double size, Color c, {double maxW = 140, FontWeight w = FontWeight.normal}) {
+    final p = TextPainter(text: TextSpan(text: s, style: TextStyle(fontSize: size, color: c, fontWeight: w)), textDirection: TextDirection.ltr, maxLines: 3, ellipsis: '…');
+    p.layout(maxWidth: maxW);
+    return p;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(16));
+    canvas.drawRRect(bg, Paint()..color = const Color(0xFF14161C));
+    final line = Paint()
+      ..color = Colors.white12
+      ..strokeWidth = 2;
+    // paths: every place joins its two nearest neighbours
+    for (var i = 0; i < locs.length; i++) {
+      final d = <MapEntry<int, double>>[];
+      for (var j = 0; j < locs.length; j++) {
+        if (j != i) d.add(MapEntry(j, (locs[i].x - locs[j].x) * (locs[i].x - locs[j].x) + (locs[i].y - locs[j].y) * (locs[i].y - locs[j].y)));
+      }
+      d.sort((a, b) => a.value.compareTo(b.value));
+      for (final e in d.take(2)) {
+        canvas.drawLine(Offset(locs[i].x * size.width, locs[i].y * size.height), Offset(locs[e.key].x * size.width, locs[e.key].y * size.height), line);
+      }
+    }
+    for (final l in locs) {
+      final c = Offset(l.x * size.width, l.y * size.height);
+      final r = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: size.width * 0.24, height: size.height * 0.1), const Radius.circular(10));
+      canvas.drawRRect(r, Paint()..color = const Color(0xFF262B36));
+      canvas.drawRRect(r, Paint()
+        ..style = PaintingStyle.stroke
+        ..color = Colors.white24);
+      final tp = _tp(l.name, 10, Colors.white70, maxW: size.width * 0.22, w: FontWeight.w600);
+      tp.paint(canvas, c - Offset(tp.width / 2, tp.height / 2));
+    }
+    var k = 0;
+    for (final n in names) {
+      final dest = to[n];
+      if (dest == null) {
+        k++;
+        continue;
+      }
+      final src = from[n] ?? dest;
+      final p = Offset.lerp(src, dest, Curves.easeInOut.transform(t.clamp(0.0, 1.0)))!;
+      final pos = Offset(p.dx * size.width, p.dy * size.height);
+      final info = chars[n];
+      final alive = !(info is Map && info['alive'] == false);
+      final mood = info is Map ? (info['mood'] ?? '').toString() : '';
+      var mi = statuses.indexWhere((s) => s.toLowerCase() == mood.toLowerCase());
+      if (mi < 0) mi = 0;
+      final ratio = statuses.length > 1 ? mi / (statuses.length - 1) : 0.0;
+      final ring = Color.lerp(Colors.greenAccent, Colors.redAccent, ratio)!;
+      final base = alive ? kCharColors[k % kCharColors.length] : Colors.grey;
+      canvas.drawCircle(pos, 16, Paint()..color = ring);
+      canvas.drawCircle(pos, 13, Paint()..color = base);
+      final ini = _tp(alive ? n.substring(0, 1) : '✕', 13, Colors.black, w: FontWeight.bold);
+      ini.paint(canvas, pos - Offset(ini.width / 2, ini.height / 2));
+      final say = info is Map ? (info['say'] ?? '').toString() : '';
+      if (say.isNotEmpty && t > 0.85) {
+        final bp = _tp(say, 9.5, Colors.white, maxW: size.width * 0.34);
+        final up = k.isEven;
+        var bx = pos.dx - bp.width / 2;
+        bx = bx.clamp(4.0, size.width - bp.width - 12);
+        final by = up ? pos.dy - 22 - bp.height - 8 : pos.dy + 20;
+        final rect = RRect.fromRectAndRadius(Rect.fromLTWH(bx - 4, by - 3, bp.width + 8, bp.height + 6), const Radius.circular(7));
+        canvas.drawRRect(rect, Paint()..color = const Color(0xDD0B0D12));
+        canvas.drawRRect(rect, Paint()
+          ..style = PaintingStyle.stroke
+          ..color = base);
+        bp.paint(canvas, Offset(bx, by));
+      }
+      k++;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MapPainter o) => true;
+}
+
 class SimPage extends StatefulWidget {
   const SimPage({super.key});
   @override
   State<SimPage> createState() => _SimPageState();
 }
 
-class _SimPageState extends State<SimPage> {
+class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Scenario? scn;
   bool custom = false;
   String customText = '';
@@ -181,16 +289,30 @@ class _SimPageState extends State<SimPage> {
   Gateway? gw;
   final scroll = ScrollController();
   final tc = TextEditingController();
+  // what the Watch map shows
+  final List<Map<String, dynamic>> states = [];
+  int viewIdx = -1;
+  late final AnimationController anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+  Map<String, Offset> fromPos = {}, toPos = {};
+  final FlutterTts tts = FlutterTts();
+  bool talking = false;
+  // what the AIs have learned: name -> {lessons: [..], days: n}
+  Map<String, Map<String, dynamic>> mem = {};
+  int learnedAt = -1;
+  String view = 'read';
 
   @override
   void initState() {
     super.initState();
     _load();
     _models();
+    _loadMem();
   }
 
   @override
   void dispose() {
+    anim.dispose();
+    tts.stop();
     scroll.dispose();
     tc.dispose();
     super.dispose();
@@ -231,6 +353,13 @@ class _SimPageState extends State<SimPage> {
           ..addAll(c);
       }
       feed.addAll(((j['feed'] as List?) ?? []).map((e) => Map<String, String>.from((e as Map).map((k, v) => MapEntry(k.toString(), v.toString())))));
+      states.addAll(((j['states'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)));
+      if (states.isNotEmpty) {
+        viewIdx = states.length - 1;
+        toPos = _positions(states.last);
+        fromPos = toPos;
+        anim.value = 1;
+      }
     } catch (_) {}
     if (mounted) setState(() {});
   }
@@ -239,7 +368,7 @@ class _SimPageState extends State<SimPage> {
     try {
       final p = await SharedPreferences.getInstance();
       final keep = feed.length > 60 ? feed.sublist(feed.length - 60) : feed;
-      await p.setString('sim_v1', jsonEncode({'id': custom ? 'custom' : scn?.id, 'custom': customText, 'mode': mode, 'phaseNo': phaseNo, 'cast': cast, 'feed': keep}));
+      await p.setString('sim_v1', jsonEncode({'id': custom ? 'custom' : scn?.id, 'custom': customText, 'mode': mode, 'phaseNo': phaseNo, 'cast': cast, 'feed': keep, 'states': states.length > 40 ? states.sublist(states.length - 40) : states}));
     } catch (_) {}
   }
 
@@ -285,7 +414,7 @@ class _SimPageState extends State<SimPage> {
   String _directorSystem() {
     if (custom) {
       return 'You are the Director of an autonomous multi-agent simulation. Follow the scenario below exactly. Run one phase at a time. '
-          'Do not ask what to do next: the app will ask the user.\n\nSCENARIO:\n$customText';
+          'Do not ask what to do next: the app will ask the user.\n\n${_stateRule(const [], const [])}\n\nSCENARIO:\n$customText';
     }
     final s = scn!;
     final b = StringBuffer();
@@ -303,7 +432,171 @@ class _SimPageState extends State<SimPage> {
         'THE SCENE: raw, gritty, realistic dialogue and action with friction and interruptions. Do not summarise: play it out.\n'
         'HIDDEN LOG (DIRECTOR EYES ONLY): one secret action a character took or one subtle shift nobody noticed yet.\n'
         'Do not ask the user what to do next: the app does that.');
+    b.writeln(_stateRule(s.status, kMaps[s.id]?.map((l) => l.name).toList() ?? const []));
+    final dl = _lessonText('DIRECTOR');
+    if (dl.isNotEmpty) b.writeln('\nWhat you learned from earlier simulations as Director (apply it):\n$dl');
     return b.toString();
+  }
+
+  // The last line of every phase is a small data block the app turns into the Watch map.
+  String _stateRule(List<String> status, List<String> places) {
+    return '\nAFTER the full phase, add exactly ONE final line, on its own, starting with STATE: followed by JSON on one line, nothing after it. Shape: '
+        '{"headline":"one plain-words sentence of what happened","threat":1-5,"weather":"2-3 words","events":["up to 3 short plain events"],'
+        '"chars":{"NAME":{"loc":"${places.isEmpty ? 'a short place name' : 'one of: ${places.join(', ')}'}","mood":"${status.isEmpty ? 'one word' : 'one of: ${status.join(', ')}'}","say":"their most important line, max 12 words","alive":true}}}. '
+        'Include every character in chars. The JSON must be valid.';
+  }
+
+  String _lessonText(String who) {
+    final l = (mem[who]?['lessons'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+    if (l.isEmpty) return '';
+    final tail = l.length > 10 ? l.sublist(l.length - 10) : l;
+    return tail.map((e) => '- $e').join('\n');
+  }
+
+  Map<String, dynamic>? _splitState(String t, void Function(String) setClean) {
+    final i = t.lastIndexOf('STATE:');
+    if (i < 0) return null;
+    final part = t.substring(i + 6);
+    final a = part.indexOf('{'), b = part.lastIndexOf('}');
+    if (a < 0 || b <= a) return null;
+    try {
+      final j = jsonDecode(part.substring(a, b + 1));
+      if (j is! Map) return null;
+      setClean(t.substring(0, i).replaceAll(RegExp(r'```\w*\s*$'), '').trim());
+      return Map<String, dynamic>.from(j);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<Loc> _locs() {
+    if (!custom && scn != null && kMaps[scn!.id] != null) return kMaps[scn!.id]!;
+    final names = <String>[];
+    for (final st in states) {
+      final c = st['chars'];
+      if (c is Map) {
+        for (final v in c.values) {
+          final l = v is Map ? (v['loc'] ?? '').toString() : '';
+          if (l.isNotEmpty && !names.contains(l)) names.add(l);
+        }
+      }
+    }
+    final out = <Loc>[];
+    for (var i = 0; i < names.length; i++) {
+      final a = 2 * math.pi * i / math.max(names.length, 1) - math.pi / 2;
+      out.add(Loc(names[i], 0.5 + 0.34 * math.cos(a), 0.5 + 0.34 * math.sin(a)));
+    }
+    return out;
+  }
+
+  Map<String, Offset> _positions(Map st) {
+    final locs = _locs();
+    final chars = st['chars'];
+    final out = <String, Offset>{};
+    if (chars is! Map) return out;
+    final by = <int, List<String>>{};
+    chars.forEach((k, v) {
+      final l = v is Map ? (v['loc'] ?? '').toString().toLowerCase() : '';
+      var idx = locs.indexWhere((x) => x.name.toLowerCase() == l);
+      if (idx < 0) idx = locs.indexWhere((x) => l.isNotEmpty && (l.contains(x.name.toLowerCase()) || x.name.toLowerCase().contains(l)));
+      by.putIfAbsent(idx, () => []).add(k.toString());
+    });
+    by.forEach((idx, list) {
+      final base = idx >= 0 ? Offset(locs[idx].x, locs[idx].y) : const Offset(0.5, 0.5);
+      for (var i = 0; i < list.length; i++) {
+        final a = 2 * math.pi * i / list.length - math.pi / 2;
+        final r = list.length == 1 ? 0.0 : 0.055;
+        out[list[i]] = Offset((base.dx + r * math.cos(a)).clamp(0.05, 0.95), (base.dy + 0.07 + r * math.sin(a)).clamp(0.05, 0.95));
+      }
+    });
+    return out;
+  }
+
+  void _focus(int i) {
+    if (i < 0 || i >= states.length) return;
+    fromPos = toPos.isEmpty ? _positions(states[i]) : toPos;
+    toPos = _positions(states[i]);
+    viewIdx = i;
+    anim.forward(from: 0);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadMem() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final s = p.getString('sim_mem_v1');
+      if (s == null) return;
+      final j = jsonDecode(s) as Map;
+      j.forEach((k, v) {
+        final m = Map<String, dynamic>.from(v as Map);
+        mem[k.toString()] = {'lessons': ((m['lessons'] as List?) ?? []).map((e) => e.toString()).toList(), 'days': (m['days'] is num) ? (m['days'] as num).toInt() : 0};
+      });
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _saveMem() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('sim_mem_v1', jsonEncode(mem));
+    } catch (_) {}
+  }
+
+  int _addLessons(String who, List<String> ls) {
+    final m = mem.putIfAbsent(who, () => {'lessons': <String>[], 'days': 0});
+    final cur = (m['lessons'] as List).map((e) => e.toString()).toList();
+    var n = 0;
+    for (final l in ls) {
+      final t = l.trim();
+      if (t.length < 8) continue;
+      if (cur.any((x) => x.toLowerCase() == t.toLowerCase())) continue;
+      cur.add(t);
+      n++;
+    }
+    while (cur.length > 15) {
+      cur.removeAt(0);
+    }
+    m['lessons'] = cur;
+    m['days'] = ((m['days'] as int?) ?? 0) + 1;
+    return n;
+  }
+
+  List<String> _bullets(String t) => t.split('\n').map((l) => l.trim()).where((l) => l.startsWith('-') || l.startsWith('•') || RegExp(r'^\d+[.)]').hasMatch(l)).map((l) => l.replaceFirst(RegExp(r'^[-•\d.)\s]+'), '').trim()).where((l) => l.length > 8).take(3).toList();
+
+  // After a day, every AI that played reflects and keeps a few general lessons; the Director does too.
+  Future<void> _learn() async {
+    if (busy || feed.where((m) => m['kind'] == 'phase').isEmpty) return;
+    setState(() => busy = true);
+    var total = 0;
+    try {
+      final recap = _recap();
+      final title = custom ? 'a custom scenario' : scn!.title;
+      if (mode == 'cast' && !custom) {
+        final s = scn!;
+        for (var i = 0; i < s.cast.length; i++) {
+          final who = cast[i], c = s.cast[i];
+          final acts = feed.where((m) => m['kind'] == 'act' && (m['title'] ?? '').startsWith(c.name)).map((m) => m['text'] ?? '').toList();
+          final mine = (acts.length > 4 ? acts.sublist(acts.length - 4) : acts).join(' | ');
+          final out = await _ask(
+              'You are $who, an AI that just played ${c.name} in a simulation ("$title"). You want to become sharper at judgement, teamwork and survival.',
+              'What happened:\n$recap\n\nWhat you did as ${c.name}: $mine\n\nWrite 2 or 3 GENERAL lessons you would apply next time in any tense, strategic situation: what worked, what to avoid, what to notice earlier. '
+                  'One line each, under 22 words, each starting with "- ". No names from the story.',
+              300,
+              temp: 0.5);
+          total += _addLessons(who, _bullets(out));
+        }
+      }
+      final d = await _ask('You are the Director of simulations. You want the next one to be fairer, tenser and easier to follow.',
+          'What happened:\n$recap\n\nWrite 2 short lessons for yourself as Director (pacing, fairness of clues, how to keep characters distinct). One line each starting with "- ", under 22 words.', 250,
+          temp: 0.5);
+      total += _addLessons('DIRECTOR', _bullets(d));
+      await _saveMem();
+      learnedAt = phaseNo;
+      _add('They learned', total == 0 ? 'Nothing new this time: the lessons were already known.' : '$total new lesson${total == 1 ? '' : 's'} saved. They will read them before the next simulation. See the Minds tab.', 'sys');
+    } catch (e) {
+      _add('Problem', e.toString(), 'sys');
+    }
+    if (mounted) setState(() => busy = false);
   }
 
   String _recap() {
@@ -354,7 +647,8 @@ class _SimPageState extends State<SimPage> {
             final agent = kAgents.firstWhere((a) => a.name == who, orElse: () => kAgents.first);
             final sys = 'You are ${agent.name}, an AI, playing the character ${c.name} in a survival simulation. Stay fully in character as ${c.name}. '
                 'You know ONLY this: ${c.role} Your goal: ${c.goal} Your hidden flaw (private): ${c.flaw} You do not know the other characters\' secrets or the Director\'s notes. '
-                'Your own style as ${agent.name} should colour how ${c.name} thinks: ${agent.role}';
+                'Your own style as ${agent.name} should colour how ${c.name} thinks: ${agent.role}'
+                '${_lessonText(who).isEmpty ? '' : '\nLessons you learned in earlier simulations (use them when they apply):\n${_lessonText(who)}'}';
             act = await _ask(sys, 'THE SCENE:\n$sceneText\n\nWhat does ${c.name} say and do this phase? Write it in 2 to 5 sentences, in character, first person for speech. Be specific and a little risky: decide, do not wait.', 500, temp: 0.95);
             _add('${c.name} · played by ${agent.name}', act, 'act');
           }
@@ -367,8 +661,15 @@ class _SimPageState extends State<SimPage> {
         }
         _takeover.clear();
       }
-      final text = await _ask(_directorSystem(), user, 2600);
+      var text = await _ask(_directorSystem(), user, 2800);
+      final st = _splitState(text, (c) => text = c);
       _add('DAY $day · PHASE ${ph + 1}', text, 'phase');
+      if (st != null) {
+        st['day'] = day;
+        st['phase'] = ph + 1;
+        states.add(st);
+        _focus(states.length - 1);
+      }
       phaseNo++;
     } catch (e) {
       _add('Problem', e.toString(), 'sys');
@@ -532,8 +833,25 @@ class _SimPageState extends State<SimPage> {
         ],
       ),
       body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
+          child: SegmentedButton<String>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: 'read', label: Text('Read'), icon: Icon(Icons.article_outlined)),
+              ButtonSegment(value: 'watch', label: Text('Watch'), icon: Icon(Icons.map_outlined)),
+              ButtonSegment(value: 'minds', label: Text('Minds'), icon: Icon(Icons.psychology_outlined)),
+            ],
+            selected: {view},
+            onSelectionChanged: (v) => setState(() => view = v.first),
+          ),
+        ),
         Expanded(
-          child: feed.isEmpty
+          child: view == 'watch'
+              ? _watch()
+              : view == 'minds'
+                  ? _minds()
+                  : feed.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
@@ -585,6 +903,132 @@ class _SimPageState extends State<SimPage> {
         ),
       ]),
     );
+  }
+
+  Future<void> _narrate() async {
+    if (talking) {
+      await tts.stop();
+      setState(() => talking = false);
+      return;
+    }
+    if (viewIdx < 0 || viewIdx >= states.length) return;
+    final st = states[viewIdx];
+    final sb = StringBuffer('${st['headline'] ?? ''}. ');
+    final ev = st['events'];
+    if (ev is List) sb.write(ev.take(3).join('. '));
+    setState(() => talking = true);
+    try {
+      await tts.speak(sb.toString());
+      tts.setCompletionHandler(() {
+        if (mounted) setState(() => talking = false);
+      });
+    } catch (_) {
+      if (mounted) setState(() => talking = false);
+    }
+  }
+
+  Widget _watch() {
+    if (states.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text('Nothing to watch yet.\nRun a phase and the map comes alive: who is where, how they feel, and what they say.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white70, fontSize: 15)),
+        ),
+      );
+    }
+    final st = states[viewIdx.clamp(0, states.length - 1)];
+    final status = custom || scn == null ? <String>[] : scn!.status;
+    final chars = st['chars'] is Map ? st['chars'] as Map : {};
+    final names = chars.keys.map((e) => e.toString()).toList();
+    final threat = (st['threat'] is num) ? (st['threat'] as num).toInt().clamp(1, 5) : 1;
+    final events = st['events'] is List ? (st['events'] as List).map((e) => e.toString()).toList() : <String>[];
+    return ListView(padding: const EdgeInsets.all(10), children: [
+      Row(children: [
+        Chip(label: Text('Day ${st['day'] ?? '?'} · ${st['phase'] ?? '?'}')),
+        const SizedBox(width: 6),
+        if ((st['weather'] ?? '').toString().isNotEmpty) Chip(label: Text(st['weather'].toString())),
+        const Spacer(),
+        Text('Danger ', style: const TextStyle(color: Colors.white60)),
+        for (var i = 1; i <= 5; i++) Icon(Icons.circle, size: 11, color: i <= threat ? Color.lerp(Colors.amber, Colors.redAccent, (i - 1) / 4) : Colors.white12),
+      ]),
+      const SizedBox(height: 6),
+      Text((st['headline'] ?? '').toString(), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 8),
+      AspectRatio(
+        aspectRatio: 0.95,
+        child: AnimatedBuilder(
+          animation: anim,
+          builder: (_, __) => CustomPaint(painter: _MapPainter(_locs(), names, chars, fromPos, toPos, anim.value, status)),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(children: [
+        IconButton(onPressed: viewIdx > 0 ? () => _focus(viewIdx - 1) : null, icon: const Icon(Icons.skip_previous)),
+        Expanded(
+          child: Slider(
+            min: 0,
+            max: math.max(1, states.length - 1).toDouble(),
+            divisions: states.length > 1 ? states.length - 1 : null,
+            value: viewIdx.clamp(0, math.max(0, states.length - 1)).toDouble(),
+            onChanged: states.length > 1 ? (v) => _focus(v.round()) : null,
+          ),
+        ),
+        IconButton(onPressed: viewIdx < states.length - 1 ? () => _focus(viewIdx + 1) : null, icon: const Icon(Icons.skip_next)),
+        IconButton(tooltip: talking ? 'Stop' : 'Read it to me', onPressed: _narrate, icon: Icon(talking ? Icons.stop_circle_outlined : Icons.volume_up)),
+      ]),
+      for (final e in events)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('• '), Expanded(child: Text(e))]),
+        ),
+      const Divider(),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (var i = 0; i < names.length; i++)
+          Chip(
+            avatar: CircleAvatar(backgroundColor: kCharColors[i % kCharColors.length], child: Text(names[i].substring(0, 1), style: const TextStyle(color: Colors.black, fontSize: 11))),
+            label: Text('${names[i]} · ${chars[names[i]] is Map ? (chars[names[i]]['alive'] == false ? 'out' : (chars[names[i]]['mood'] ?? '')) : ''}'),
+          ),
+      ]),
+    ]);
+  }
+
+  Widget _minds() {
+    final keys = mem.keys.toList()..sort();
+    return ListView(padding: const EdgeInsets.all(12), children: [
+      const Text('After a day, each AI that played writes down what it learned. Those lessons are read back to it at the start of every future simulation, so it plays smarter each time.', style: TextStyle(color: Colors.white70)),
+      const SizedBox(height: 10),
+      FilledButton.icon(
+        onPressed: busy || feed.where((m) => m['kind'] == 'phase').isEmpty ? null : _learn,
+        icon: const Icon(Icons.school),
+        label: Text(learnedAt == phaseNo ? 'Already learned from this run' : 'Let them learn from this run'),
+      ),
+      const SizedBox(height: 12),
+      if (keys.isEmpty) const Text('Nobody has learned anything yet. Play a few phases, then press the button above.'),
+      for (final k in keys)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Text(k, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.lightGreenAccent)),
+                const Spacer(),
+                Text('${mem[k]!['days']} runs · ${(mem[k]!['lessons'] as List).length} lessons', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+              ]),
+              const SizedBox(height: 6),
+              for (final l in (mem[k]!['lessons'] as List).reversed.take(6)) Padding(padding: const EdgeInsets.only(bottom: 3), child: Text('• $l')),
+            ]),
+          ),
+        ),
+      if (keys.isNotEmpty)
+        TextButton(
+          onPressed: () async {
+            mem.clear();
+            await _saveMem();
+            setState(() {});
+          },
+          child: const Text('Forget everything they learned'),
+        ),
+    ]);
   }
 
   void _settings() {
