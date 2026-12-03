@@ -300,6 +300,8 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Map<String, Map<String, dynamic>> mem = {};
   int learnedAt = -1;
   String view = 'read';
+  bool reader = false;
+  final Set<String> settled = {};
 
   @override
   void initState() {
@@ -354,6 +356,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       }
       feed.addAll(((j['feed'] as List?) ?? []).map((e) => Map<String, String>.from((e as Map).map((k, v) => MapEntry(k.toString(), v.toString())))));
       states.addAll(((j['states'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)));
+      settled.addAll(((j['settled'] as List?) ?? []).map((e) => e.toString()));
       if (states.isNotEmpty) {
         viewIdx = states.length - 1;
         toPos = _positions(states.last);
@@ -368,7 +371,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
     try {
       final p = await SharedPreferences.getInstance();
       final keep = feed.length > 60 ? feed.sublist(feed.length - 60) : feed;
-      await p.setString('sim_v1', jsonEncode({'id': custom ? 'custom' : scn?.id, 'custom': customText, 'mode': mode, 'phaseNo': phaseNo, 'cast': cast, 'feed': keep, 'states': states.length > 40 ? states.sublist(states.length - 40) : states}));
+      await p.setString('sim_v1', jsonEncode({'id': custom ? 'custom' : scn?.id, 'custom': customText, 'mode': mode, 'phaseNo': phaseNo, 'cast': cast, 'feed': keep, 'states': states.length > 40 ? states.sublist(states.length - 40) : states, 'settled': settled.toList()}));
     } catch (_) {}
   }
 
@@ -414,7 +417,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   String _directorSystem() {
     if (custom) {
       return 'You are the Director of an autonomous multi-agent simulation. Follow the scenario below exactly. Run one phase at a time. '
-          'Do not ask what to do next: the app will ask the user.\n\n${_stateRule(const [], const [])}\n\nSCENARIO:\n$customText';
+          'Do not ask what to do next: the app will ask the user.\n${_humanRule()}\n${_stateRule(const [], const [])}\n\nSCENARIO:\n$customText';
     }
     final s = scn!;
     final b = StringBuffer();
@@ -432,6 +435,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
         'THE SCENE: raw, gritty, realistic dialogue and action with friction and interruptions. Do not summarise: play it out.\n'
         'HIDDEN LOG (DIRECTOR EYES ONLY): one secret action a character took or one subtle shift nobody noticed yet.\n'
         'Do not ask the user what to do next: the app does that.');
+    b.writeln(_humanRule());
     b.writeln(_stateRule(s.status, kMaps[s.id]?.map((l) => l.name).toList() ?? const []));
     final dl = _lessonText('DIRECTOR');
     if (dl.isNotEmpty) b.writeln('\nWhat you learned from earlier simulations as Director (apply it):\n$dl');
@@ -443,7 +447,27 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
     return '\nAFTER the full phase, add exactly ONE final line, on its own, starting with STATE: followed by JSON on one line, nothing after it. Shape: '
         '{"headline":"one plain-words sentence of what happened","threat":1-5,"weather":"2-3 words","events":["up to 3 short plain events"],'
         '"chars":{"NAME":{"loc":"${places.isEmpty ? 'a short place name' : 'one of: ${places.join(', ')}'}","mood":"${status.isEmpty ? 'one word' : 'one of: ${status.join(', ')}'}","say":"their most important line, max 12 words","alive":true}}}. '
-        'Include every character in chars. The JSON must be valid.';
+        'Also in every character add "escaped":false (true ONLY in the phase they actually get out for good), "hunger":0-5 and "fatigue":0-5. '
+        'Include every character in chars. A character who died stays alive:false in every later phase. The JSON must be valid.';
+  }
+
+  // Makes the people feel human, and makes escape and death matter.
+  String _humanRule() {
+    return '\nREALISM RULES: characters are ordinary people, not heroes. They get hungry, tired, scared, petty and wrong. They interrupt each other, trail off, joke at bad moments, '
+        'hold grudges, lie about small things, misremember, and freeze when it counts. Bodies matter: injuries linger, sleep and food change their judgement, fear shakes hands and voices. '
+        'Kindness and cruelty both cost something. Nobody is plot-armoured: a bad decision can kill. Death is permanent and must be narrated plainly (alive:false). '
+        'ESCAPE is real but rare and must be earned by something concrete the character actually did. When someone gets out for good, narrate it and set escaped:true for them. '
+        'Do not rescue anyone for free and do not invent easy exits.';
+  }
+
+  // Look at the Director text again and pull out the map data when the model forgot the STATE line.
+  Future<Map<String, dynamic>?> _extractState(String text) async {
+    final s = custom ? null : scn;
+    final names = s == null ? 'every named character' : s.cast.map((c) => c.name).join(', ');
+    final rule = _stateRule(s?.status ?? const [], s == null ? const [] : (kMaps[s.id]?.map((l) => l.name).toList() ?? const []));
+    final t = text.length > 3500 ? text.substring(0, 3500) : text;
+    final out = await _ask('You turn story text into data. Reply with ONE line only: STATE: and valid JSON. No other words.', 'STORY:\n$t\n\nCharacters: $names.\n$rule', 1200, temp: 0.1);
+    return _splitState(out.contains('STATE:') ? out : 'STATE: $out', (_) {});
   }
 
   String _lessonText(String who) {
@@ -524,12 +548,14 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Future<void> _loadMem() async {
     try {
       final p = await SharedPreferences.getInstance();
+      reader = p.getBool('sim_reader') ?? false;
       final s = p.getString('sim_mem_v1');
       if (s == null) return;
       final j = jsonDecode(s) as Map;
       j.forEach((k, v) {
         final m = Map<String, dynamic>.from(v as Map);
-        mem[k.toString()] = {'lessons': ((m['lessons'] as List?) ?? []).map((e) => e.toString()).toList(), 'days': (m['days'] is num) ? (m['days'] as num).toInt() : 0};
+        int n(String key) => (m[key] is num) ? (m[key] as num).toInt() : 0;
+        mem[k.toString()] = {'lessons': ((m['lessons'] as List?) ?? []).map((e) => e.toString()).toList(), 'days': n('days'), 'escapes': n('escapes'), 'deaths': n('deaths')};
       });
     } catch (_) {}
     if (mounted) setState(() {});
@@ -542,8 +568,8 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
     } catch (_) {}
   }
 
-  int _addLessons(String who, List<String> ls) {
-    final m = mem.putIfAbsent(who, () => {'lessons': <String>[], 'days': 0});
+  int _addLessons(String who, List<String> ls, {bool escaped = false}) {
+    final m = mem.putIfAbsent(who, () => {'lessons': <String>[], 'days': 0, 'escapes': 0, 'deaths': 0});
     final cur = (m['lessons'] as List).map((e) => e.toString()).toList();
     var n = 0;
     for (final l in ls) {
@@ -557,42 +583,135 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       cur.removeAt(0);
     }
     m['lessons'] = cur;
-    m['days'] = ((m['days'] as int?) ?? 0) + 1;
+    if (escaped) {
+      m['escapes'] = ((m['escapes'] as int?) ?? 0) + 1;
+    } else {
+      m['days'] = ((m['days'] as int?) ?? 0) + 1;
+    }
     return n;
   }
 
   List<String> _bullets(String t) => t.split('\n').map((l) => l.trim()).where((l) => l.startsWith('-') || l.startsWith('•') || RegExp(r'^\d+[.)]').hasMatch(l)).map((l) => l.replaceFirst(RegExp(r'^[-•\d.)\s]+'), '').trim()).where((l) => l.length > 8).take(3).toList();
 
+  Map<String, dynamic> _fallbackState() {
+    final prev = states.isEmpty ? null : states.last;
+    final chars = <String, dynamic>{};
+    final names = custom || scn == null ? (prev?['chars'] is Map ? (prev!['chars'] as Map).keys.map((e) => e.toString()).toList() : <String>[]) : scn!.cast.map((c) => c.name).toList();
+    for (final n in names) {
+      chars[n] = {'loc': '', 'mood': '', 'say': '', 'alive': true};
+    }
+    return {'headline': 'The map could not be read from this phase. Check the Read tab.', 'threat': 1, 'weather': '', 'events': <String>[], 'chars': chars};
+  }
+
+  // Dead stays dead, escaped stays escaped, and where nothing was said the old place is kept.
+  void _carry(Map<String, dynamic> st) {
+    if (states.isEmpty || st['chars'] is! Map || states.last['chars'] is! Map) return;
+    final cur = st['chars'] as Map, old = states.last['chars'] as Map;
+    cur.forEach((k, v) {
+      final o = old[k];
+      if (v is! Map || o is! Map) return;
+      if (o['alive'] == false) v['alive'] = false;
+      if (o['escaped'] == true) v['escaped'] = true;
+      if ((v['loc'] ?? '').toString().isEmpty && (o['loc'] ?? '').toString().isNotEmpty) v['loc'] = o['loc'];
+    });
+  }
+
+  Map? _charInfo(String name) {
+    if (states.isEmpty || states.last['chars'] is! Map) return null;
+    final m = states.last['chars'] as Map;
+    for (final e in m.entries) {
+      if (e.key.toString().toLowerCase() == name.toLowerCase() && e.value is Map) return e.value as Map;
+    }
+    return null;
+  }
+
+  // The reward and the price: an AI keeps what it learned only if its character escapes. If the character dies, it loses all of it.
+  Future<String> _settleOutcomes() async {
+    if (custom || scn == null) return '';
+    final s = scn!;
+    final msgs = <String>[];
+    for (var i = 0; i < s.cast.length; i++) {
+      final c = s.cast[i], who = cast[i];
+      if (settled.contains(c.name)) continue;
+      final info = _charInfo(c.name);
+      if (info == null) continue;
+      if (info['alive'] == false) {
+        settled.add(c.name);
+        final m = mem.putIfAbsent(who, () => {'lessons': <String>[], 'days': 0, 'escapes': 0, 'deaths': 0});
+        final lost = (m['lessons'] as List).length;
+        m['lessons'] = <String>[];
+        m['deaths'] = ((m['deaths'] as int?) ?? 0) + 1;
+        msgs.add('${c.name} died. $who lost everything it had learned${lost > 0 ? ' ($lost lessons gone)' : ''}.');
+      } else if (info['escaped'] == true) {
+        settled.add(c.name);
+        try {
+          final acts = feed.where((m) => m['kind'] == 'act' && (m['title'] ?? '').startsWith(c.name)).map((m) => m['text'] ?? '').toList();
+          final mine = (acts.length > 5 ? acts.sublist(acts.length - 5) : acts).join(' | ');
+          final out = await _ask(
+              'You are $who, an AI. Your character ${c.name} just ESCAPED a deadly simulation, so what you learned is now yours forever, written into your code.',
+              'What happened:\n${_recap()}\n\nWhat you did as ${c.name}: $mine\n\nWrite 3 GENERAL lessons about how things work (people, fear, trust, danger, decisions) that you will carry into every future situation. '
+                  'One line each, under 22 words, each starting with "- ". No names from the story.',
+              400,
+              temp: 0.5);
+          final n = _addLessons(who, _bullets(out), escaped: true);
+          msgs.add('${c.name} ESCAPED. $who keeps $n new lesson${n == 1 ? '' : 's'} forever.');
+        } catch (e) {
+          msgs.add('${c.name} escaped, but the lessons could not be written: $e');
+          settled.remove(c.name);
+        }
+      }
+    }
+    if (msgs.isNotEmpty) {
+      await _saveMem();
+      _add('Outcome', msgs.join('\n'), 'sys');
+      if (mounted) setState(() {});
+    }
+    return msgs.join('\n');
+  }
+
+  Future<void> _speak(String t, {double pitch = 1.0}) async {
+    final clean = t.replaceAll(RegExp(r'[*#_`>\[\]|]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.isEmpty) return;
+    try {
+      await tts.stop();
+      await tts.setPitch(pitch);
+      await tts.setSpeechRate(0.48);
+      tts.setCompletionHandler(() {
+        if (mounted) setState(() => talking = false);
+      });
+      if (mounted) setState(() => talking = true);
+      await tts.speak(clean.length > 3500 ? clean.substring(0, 3500) : clean);
+    } catch (_) {
+      if (mounted) setState(() => talking = false);
+    }
+  }
+
+  Future<void> _setReader(bool v) async {
+    setState(() => reader = v);
+    if (!v) {
+      await tts.stop();
+      if (mounted) setState(() => talking = false);
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setBool('sim_reader', v);
+    } catch (_) {}
+  }
+
   // After a day, every AI that played reflects and keeps a few general lessons; the Director does too.
   Future<void> _learn() async {
     if (busy || feed.where((m) => m['kind'] == 'phase').isEmpty) return;
     setState(() => busy = true);
-    var total = 0;
     try {
-      final recap = _recap();
-      final title = custom ? 'a custom scenario' : scn!.title;
-      if (mode == 'cast' && !custom) {
-        final s = scn!;
-        for (var i = 0; i < s.cast.length; i++) {
-          final who = cast[i], c = s.cast[i];
-          final acts = feed.where((m) => m['kind'] == 'act' && (m['title'] ?? '').startsWith(c.name)).map((m) => m['text'] ?? '').toList();
-          final mine = (acts.length > 4 ? acts.sublist(acts.length - 4) : acts).join(' | ');
-          final out = await _ask(
-              'You are $who, an AI that just played ${c.name} in a simulation ("$title"). You want to become sharper at judgement, teamwork and survival.',
-              'What happened:\n$recap\n\nWhat you did as ${c.name}: $mine\n\nWrite 2 or 3 GENERAL lessons you would apply next time in any tense, strategic situation: what worked, what to avoid, what to notice earlier. '
-                  'One line each, under 22 words, each starting with "- ". No names from the story.',
-              300,
-              temp: 0.5);
-          total += _addLessons(who, _bullets(out));
-        }
+      final r = await _settleOutcomes();
+      if (r.isEmpty) {
+        _add('Nothing settled yet', 'Nobody has escaped or died yet. An AI only keeps what it learns if its character ESCAPES. If the character dies, it loses everything. Keep playing.', 'sys');
       }
       final d = await _ask('You are the Director of simulations. You want the next one to be fairer, tenser and easier to follow.',
-          'What happened:\n$recap\n\nWrite 2 short lessons for yourself as Director (pacing, fairness of clues, how to keep characters distinct). One line each starting with "- ", under 22 words.', 250,
+          'What happened:\n${_recap()}\n\nWrite 2 short lessons for yourself as Director (pacing, fairness of clues, how to keep characters distinct). One line each starting with "- ", under 22 words.', 250,
           temp: 0.5);
-      total += _addLessons('DIRECTOR', _bullets(d));
+      _addLessons('DIRECTOR', _bullets(d));
       await _saveMem();
-      learnedAt = phaseNo;
-      _add('They learned', total == 0 ? 'Nothing new this time: the lessons were already known.' : '$total new lesson${total == 1 ? '' : 's'} saved. They will read them before the next simulation. See the Minds tab.', 'sys');
     } catch (e) {
       _add('Problem', e.toString(), 'sys');
     }
@@ -652,9 +771,11 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
             final agent = kAgents.firstWhere((a) => a.name == who, orElse: () => kAgents.first);
             final sys = 'You are ${agent.name}, an AI, playing the character ${c.name} in a survival simulation. Stay fully in character as ${c.name}. '
                 'You know ONLY this: ${c.role} Your goal: ${c.goal} Your hidden flaw (private): ${c.flaw} You do not know the other characters\' secrets or the Director\'s notes. '
-                'Your own style as ${agent.name} should colour how ${c.name} thinks: ${agent.role}'
+                'Your own style as ${agent.name} should colour how ${c.name} thinks: ${agent.role} '
+                'Play ${c.name} as a real human being: scared, hungry, tired, stubborn, funny at the wrong time, sometimes wrong. Speak in broken, natural sentences, not speeches. '
+                'THE STAKES: if ${c.name} escapes, you keep everything you learn forever. If ${c.name} dies, you lose everything you ever learned. Think about staying alive.'
                 '${_lessonText(who).isEmpty ? '' : '\nLessons you learned in earlier simulations (use them when they apply):\n${_lessonText(who)}'}';
-            act = await _ask(sys, 'THE SCENE:\n$sceneText\n\nWhat does ${c.name} say and do this phase? Write it in 2 to 5 sentences, in character, first person for speech. Be specific and a little risky: decide, do not wait.', 500, temp: 0.95);
+            act = await _ask(sys, 'THE SCENE:\n$sceneText\n\nWhat does ${c.name} say and do this phase? Write it in 2 to 5 sentences, in character, first person for speech, like a real frightened person talking, with one physical detail (hunger, shaking hands, sore feet). Be specific: decide, do not wait.', 500, temp: 0.95);
             _add('${c.name} · played by ${agent.name}', act, 'act');
           }
           actions.writeln('${c.name}: $act');
@@ -670,15 +791,22 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       if (text.replaceAll(RegExp(r'STATE:[\s\S]*'), '').trim().length < 150) {
         text = await _ask(_directorSystem(), '$user\n\nWrite the FULL phase in plain readable prose first (at least 200 words), then the STATE line.', 3500);
       }
-      final st = _splitState(text, (c) => text = c);
-      _add('DAY $day · PHASE ${ph + 1}', text, 'phase');
-      if (st != null) {
-        st['day'] = day;
-        st['phase'] = ph + 1;
-        states.add(st);
-        _focus(states.length - 1);
+      var st = _splitState(text, (c) => text = c);
+      if (st == null) {
+        try {
+          st = await _extractState(text);
+        } catch (_) {}
       }
+      _add('DAY $day · PHASE ${ph + 1}', text, 'phase');
+      st ??= _fallbackState();
+      _carry(st);
+      st['day'] = day;
+      st['phase'] = ph + 1;
+      states.add(st);
+      _focus(states.length - 1);
       phaseNo++;
+      if (reader) _speak(text);
+      if (mode == 'cast' && !custom) await _settleOutcomes();
     } catch (e) {
       _add('Problem', e.toString(), 'sys');
     }
@@ -734,6 +862,11 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       pending.clear();
       _takeover.clear();
       phaseNo = 0;
+      states.clear();
+      settled.clear();
+      viewIdx = -1;
+      toPos = {};
+      fromPos = {};
     });
     _save();
   }
@@ -843,7 +976,9 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 6, 8, 2),
-          child: SegmentedButton<String>(
+          child: Row(children: [
+            IconButton(tooltip: reader ? 'Reader voice is ON (tap to turn off)' : 'Reader voice is OFF (tap to turn on)', icon: Icon(reader ? Icons.record_voice_over : Icons.voice_over_off, color: reader ? Colors.lightGreenAccent : null), onPressed: () => _setReader(!reader)),
+            Expanded(child: SegmentedButton<String>(
             showSelectedIcon: false,
             segments: const [
               ButtonSegment(value: 'read', label: Text('Read'), icon: Icon(Icons.article_outlined)),
@@ -852,7 +987,8 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
             ],
             selected: {view},
             onSelectionChanged: (v) => setState(() => view = v.first),
-          ),
+          )),
+          ]),
         ),
         Expanded(
           child: view == 'watch'
@@ -878,7 +1014,13 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
                       child: Padding(
                         padding: const EdgeInsets.all(12),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(m['title'] ?? '', style: TextStyle(fontWeight: FontWeight.bold, color: k == 'phase' ? Colors.lightGreenAccent : Colors.lightBlueAccent)),
+                          Row(children: [
+                            Expanded(child: Text(m['title'] ?? '', style: TextStyle(fontWeight: FontWeight.bold, color: k == 'phase' ? Colors.lightGreenAccent : Colors.lightBlueAccent))),
+                            InkWell(
+                              onTap: () => _speak(m['text'] ?? '', pitch: k == 'act' ? 0.8 + ((m['title'] ?? 'A').codeUnitAt(0) % 5) * 0.1 : 1.0),
+                              child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.volume_up, size: 20, color: Colors.white54)),
+                            ),
+                          ]),
                           const SizedBox(height: 6),
                           SelectableText(m['text'] ?? ''),
                         ]),
@@ -924,15 +1066,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
     final sb = StringBuffer('${st['headline'] ?? ''}. ');
     final ev = st['events'];
     if (ev is List) sb.write(ev.take(3).join('. '));
-    setState(() => talking = true);
-    try {
-      await tts.speak(sb.toString());
-      tts.setCompletionHandler(() {
-        if (mounted) setState(() => talking = false);
-      });
-    } catch (_) {
-      if (mounted) setState(() => talking = false);
-    }
+    await _speak(sb.toString());
   }
 
   Widget _watch() {
@@ -994,7 +1128,13 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
         for (var i = 0; i < names.length; i++)
           Chip(
             avatar: CircleAvatar(backgroundColor: kCharColors[i % kCharColors.length], child: Text(names[i].substring(0, 1), style: const TextStyle(color: Colors.black, fontSize: 11))),
-            label: Text('${names[i]} · ${chars[names[i]] is Map ? (chars[names[i]]['alive'] == false ? 'out' : (chars[names[i]]['mood'] ?? '')) : ''}'),
+            label: Text(() {
+              final c = chars[names[i]];
+              if (c is! Map) return names[i];
+              if (c['alive'] == false) return '${names[i]} · died';
+              if (c['escaped'] == true) return '${names[i]} · ESCAPED';
+              return '${names[i]} · ${c['mood'] ?? ''}${c['hunger'] != null ? ' · hungry ${c['hunger']}/5' : ''}${c['fatigue'] != null ? ' · tired ${c['fatigue']}/5' : ''}';
+            }()),
           ),
       ]),
     ]);
@@ -1003,12 +1143,12 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Widget _minds() {
     final keys = mem.keys.toList()..sort();
     return ListView(padding: const EdgeInsets.all(12), children: [
-      const Text('After a day, each AI that played writes down what it learned. Those lessons are read back to it at the start of every future simulation, so it plays smarter each time.', style: TextStyle(color: Colors.white70)),
+      const Text('The deal: if an AI's character ESCAPES, what it learned is written into its code forever and read back at the start of every future simulation. If the character DIES, it loses everything it ever learned.', style: TextStyle(color: Colors.white70)),
       const SizedBox(height: 10),
       FilledButton.icon(
         onPressed: busy || feed.where((m) => m['kind'] == 'phase').isEmpty ? null : _learn,
         icon: const Icon(Icons.school),
-        label: Text(learnedAt == phaseNo ? 'Already learned from this run' : 'Let them learn from this run'),
+        label: const Text('Check who escaped or died'),
       ),
       const SizedBox(height: 12),
       if (keys.isEmpty) const Text('Nobody has learned anything yet. Play a few phases, then press the button above.'),
@@ -1020,7 +1160,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
               Row(children: [
                 Text(k, style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.lightGreenAccent)),
                 const Spacer(),
-                Text('${mem[k]!['days']} runs · ${(mem[k]!['lessons'] as List).length} lessons', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                Text(k == 'DIRECTOR' ? '${mem[k]!['days']} runs · ${(mem[k]!['lessons'] as List).length} lessons' : 'escaped ${mem[k]!['escapes'] ?? 0} · died ${mem[k]!['deaths'] ?? 0} · ${(mem[k]!['lessons'] as List).length} lessons', style: const TextStyle(color: Colors.white54, fontSize: 12)),
               ]),
               const SizedBox(height: 6),
               for (final l in (mem[k]!['lessons'] as List).reversed.take(6)) Padding(padding: const EdgeInsets.only(bottom: 3), child: Text('• $l')),
