@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
@@ -39,6 +40,14 @@ const String _rules = 'Reply with ONE complete HTML file and nothing else: start
     'Include <meta name="viewport" content="width=device-width, initial-scale=1">. Make it look professional and work on a small phone screen. '
     'Never imitate a real company, bank or person, never fake receipts, reviews or records, and never collect passwords or payment details.';
 
+// Jobs keep running when you leave the screen. The app only needs to stay alive.
+class _Jobs {
+  static final Set<String> building = {};
+  static final Map<String, String> results = {};
+  static final Map<String, String> errors = {};
+  static final ValueNotifier<int> tick = ValueNotifier<int>(0);
+}
+
 class WorkshopPage extends StatefulWidget {
   const WorkshopPage({super.key});
   @override
@@ -48,10 +57,23 @@ class WorkshopPage extends StatefulWidget {
 class _WorkshopPageState extends State<WorkshopPage> {
   List<Map<String, dynamic>> items = [];
 
+  void _t() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    _jobsListen();
     _load();
+  }
+
+  void _jobsListen() => _Jobs.tick.addListener(_t);
+
+  @override
+  void dispose() {
+    _Jobs.tick.removeListener(_t);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -170,7 +192,8 @@ class _WorkshopPageState extends State<WorkshopPage> {
                   child: ListTile(
                     leading: Icon(kKinds.firstWhere((k) => k.id == it['kind'], orElse: () => kKinds.first).icon),
                     title: Text((it['title'] ?? '').toString(), maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: Text(kKinds.firstWhere((k) => k.id == it['kind'], orElse: () => kKinds.first).label),
+                    subtitle: Text(_Jobs.building.contains(it['id']) ? 'Building in the background…' : kKinds.firstWhere((k) => k.id == it['kind'], orElse: () => kKinds.first).label),
+                    trailing: _Jobs.building.contains(it['id']) ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : null,
                     onTap: () => _open(it),
                   ),
                 ),
@@ -196,6 +219,8 @@ class _EditorPageState extends State<_EditorPage> {
   bool busy = false;
   String tab = 'preview';
   String? note;
+  String brain = 'auto';
+  List<String> choices = ['auto'];
 
   WKind get kind => kKinds.firstWhere((k) => k.id == it['kind'], orElse: () => kKinds.first);
   String get html => (it['html'] ?? '').toString();
@@ -205,7 +230,62 @@ class _EditorPageState extends State<_EditorPage> {
     super.initState();
     it = Map<String, dynamic>.from(widget.item);
     if (html.isNotEmpty) web.loadHtmlString(html);
-    if (widget.firstPrompt != null) _go(widget.firstPrompt!, first: true);
+    busy = _Jobs.building.contains(it['id']);
+    _Jobs.tick.addListener(_onTick);
+    _models().then((_) {
+      if (widget.firstPrompt != null && mounted) _go(widget.firstPrompt!, first: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _Jobs.tick.removeListener(_onTick);
+    super.dispose();
+  }
+
+  void _onTick() {
+    if (!mounted) return;
+    final id = (it['id'] ?? '').toString();
+    final r = _Jobs.results[id];
+    if (r != null && r != html) {
+      it['html'] = r;
+      web.loadHtmlString(r);
+    }
+    final e = _Jobs.errors[id];
+    setState(() {
+      busy = _Jobs.building.contains(id);
+      if (e != null) note = e;
+    });
+  }
+
+  Future<void> _models() async {
+    final c = <String>['auto'];
+    try {
+      final p = await SharedPreferences.getInstance();
+      brain = p.getString('workshop_brain') ?? 'auto';
+      final g = await NativeBridge.invoke('geminiKey');
+      if (g is String && g.contains('|') && !g.startsWith('error')) {
+        final m = g.substring(g.indexOf('|') + 1);
+        if (m.isNotEmpty) c.add(m);
+      }
+      final gw = await Gateway.connect();
+      if (gw != null) {
+        final d = await gw.get('/admin/local');
+        for (final m in ((d['models'] as List?) ?? const [])) {
+          if (m is Map && m['installed'] == true && m['id'] != null) c.add('local/${m['id']}');
+        }
+      }
+    } catch (_) {}
+    if (!c.contains(brain)) c.add(brain);
+    if (mounted) setState(() => choices = c);
+  }
+
+  Future<void> _pick(String b) async {
+    setState(() => brain = b);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('workshop_brain', b);
+    } catch (_) {}
   }
 
   String _clean(String raw) {
@@ -226,7 +306,7 @@ class _EditorPageState extends State<_EditorPage> {
         .post(Uri.parse('${g.root}/v1/chat/completions'),
             headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
             body: jsonEncode({
-              'model': 'auto',
+              'model': brain,
               'temperature': 0.6,
               'max_tokens': 9000,
               'messages': [
@@ -234,7 +314,7 @@ class _EditorPageState extends State<_EditorPage> {
                 {'role': 'user', 'content': user},
               ]
             }))
-        .timeout(const Duration(minutes: 8));
+        .timeout(const Duration(minutes: 25));
     if (r.statusCode >= 400) {
       String m = 'Error ${r.statusCode}';
       try {
@@ -249,25 +329,37 @@ class _EditorPageState extends State<_EditorPage> {
   }
 
   Future<void> _go(String ask, {bool first = false}) async {
-    if (busy) return;
+    final id = (it['id'] ?? '').toString();
+    if (busy || _Jobs.building.contains(id)) return;
     setState(() => busy = true);
+    _Jobs.building.add(id);
+    _Jobs.errors.remove(id);
+    if (first) widget.onSave(it); // shows up in the list straight away as "Building"
+    _Jobs.tick.value++;
     try {
       final sys = 'You are the Workshop of an AI app. You build ${kind.spec}. $_rules';
       final user = first || html.isEmpty
           ? 'Make this:\n$ask'
           : 'CURRENT FILE:\n${html.length > 70000 ? html.substring(0, 70000) : html}\n\nCHANGE REQUEST: $ask\n\nReturn the COMPLETE updated file.';
       var out = _clean(await _ask(sys, user));
-      if (out.length < 80 || !out.toLowerCase().contains('<')) throw 'The model did not return a page. Try again or use a different model.';
+      if (out.length < 80 || !out.toLowerCase().contains('<')) throw 'The model did not return a page. Try again or pick a different model (top right).';
       if (!out.toLowerCase().contains('</html>')) out = '$out\n</body></html>';
       it['html'] = out;
       it['ts'] = DateTime.now().millisecondsSinceEpoch;
       widget.onSave(it);
-      await web.loadHtmlString(out);
-      tc.clear();
-      tab = 'preview';
+      _Jobs.results[id] = out;
+      if (mounted) {
+        await web.loadHtmlString(out);
+        tc.clear();
+        tab = 'preview';
+      }
     } catch (e) {
-      note = e.toString();
+      final m = e is TimeoutException ? 'This model took too long. Pick a faster one with the chip icon (top right), for example the cloud model, and try again.' : e.toString();
+      _Jobs.errors[id] = m;
+      note = m;
     }
+    _Jobs.building.remove(id);
+    _Jobs.tick.value++;
     if (mounted) setState(() => busy = false);
   }
 
@@ -297,6 +389,14 @@ class _EditorPageState extends State<_EditorPage> {
       appBar: AppBar(
         title: Text((it['title'] ?? '').toString(), style: const TextStyle(fontSize: 15), maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: 'Which AI builds it',
+            icon: const Icon(Icons.memory),
+            onSelected: _pick,
+            itemBuilder: (_) => [
+              for (final c in choices) CheckedPopupMenuItem(value: c, checked: brain == c, child: Text(c == 'auto' ? 'Auto (smart routing)' : c)),
+            ],
+          ),
           IconButton(tooltip: 'Save to phone', icon: const Icon(Icons.save_alt), onPressed: busy ? null : _saveFile),
           IconButton(
               tooltip: 'Copy the code',
@@ -338,7 +438,7 @@ class _EditorPageState extends State<_EditorPage> {
           ),
         Expanded(
           child: html.isEmpty
-              ? Center(child: Text(busy ? 'Building it…\nThis can take a minute.' : 'Nothing here yet.', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, fontSize: 16)))
+              ? Center(child: Text(busy ? 'Building it…\nYou can leave this screen. It keeps building and shows up in your Workshop list when done.' : 'Nothing here yet.', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, fontSize: 16)))
               : tab == 'preview'
                   ? WebViewWidget(controller: web)
                   : SingleChildScrollView(padding: const EdgeInsets.all(10), child: SelectableText(html, style: const TextStyle(fontFamily: 'monospace', fontSize: 11))),
