@@ -123,6 +123,22 @@ jobs:
             fi
           done
 
+      - name: Check the Dart code first (short error list)
+        continue-on-error: true
+        working-directory: build_app
+        run: |
+          flutter pub get > /dev/null 2>&1 || true
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | grep -E "^\s+error|error •" | sed 's/^ *//' | head -40 > ../dart-errors.txt || true
+          {
+            echo "## Dart errors found before building"
+            if [ -s ../dart-errors.txt ]; then
+              echo '```'; cat ../dart-errors.txt; echo '```'
+              echo "Copy the block above and send it to any AI to get the fix."
+            else
+              echo "None. The Dart code is clean."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat ../dart-errors.txt || true
       - name: Build (with the on-device AI engine)
         id: real
         continue-on-error: true
