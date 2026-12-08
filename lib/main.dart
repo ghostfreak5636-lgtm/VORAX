@@ -24,6 +24,7 @@ import 'workshop_page.dart';
 import 'library_page.dart';
 import 'codelab_page.dart';
 import 'phone_agent_page.dart';
+import 'tasks_page.dart';
 
 void main() => runApp(const App());
 
@@ -686,6 +687,7 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _load();
+    TaskRunner.start();
     scroll.addListener(_onScroll);
   }
 
@@ -2193,6 +2195,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'game':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const GamePage()));
                   break;
+                case 'tasks':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const TasksPage()));
+                  break;
                 case 'phoneagent':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const PhoneAgentPage()));
                   break;
@@ -2231,6 +2236,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
+              PopupMenuItem(value: 'tasks', child: ListTile(leading: Icon(Icons.schedule), title: Text('Scheduled tasks'))),
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
               PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
