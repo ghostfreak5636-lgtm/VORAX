@@ -42,6 +42,8 @@ jobs:
           M=build_app/android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
           sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>#' $M
+          sed -i 's#<application#<uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>\n    <application#' $M
+          sed -i 's#<queries>#<queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>#' $M
 
       - name: Patch manifest (floating bubble)
         run: |
