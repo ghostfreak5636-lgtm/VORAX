@@ -22,6 +22,7 @@ import 'game_page.dart';
 import 'sim_page.dart';
 import 'workshop_page.dart';
 import 'library_page.dart';
+import 'codelab_page.dart';
 
 void main() => runApp(const App());
 
@@ -2191,6 +2192,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'game':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const GamePage()));
                   break;
+                case 'codelab':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const CodeLabPage()));
+                  break;
                 case 'workshop':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const WorkshopPage()));
                   break;
@@ -2223,6 +2227,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
+              PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
