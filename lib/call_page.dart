@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'local_models_page.dart';
+import 'memory_store.dart';
 import 'native_bridge.dart';
 
 // A hands-free voice call with an AI that runs only on this phone. Nothing here uses the internet:
@@ -417,7 +418,7 @@ class _CallPageState extends State<CallPage> {
           'max_tokens': 120,
           'temperature': 0.6,
           'messages': [
-            {'role': 'system', 'content': callPrompt()},
+            {'role': 'system', 'content': callPrompt() + await MemoryStore.block(maxChars: 500)},
             ...recent,
           ]
         });

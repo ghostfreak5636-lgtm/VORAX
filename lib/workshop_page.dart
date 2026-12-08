@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'memory_store.dart';
 import 'native_bridge.dart';
 
 // WORKSHOP: Vision makes real things you can open, change, save and share.
@@ -303,6 +304,7 @@ class _EditorPageState extends State<_EditorPage> {
   Future<String> _ask(String system, String user, {int maxTokens = 9000, double temp = 0.6}) async {
     final g = await Gateway.connect();
     if (g == null) throw 'The built-in gateway is not running.';
+    system = '$system${await MemoryStore.block(maxChars: 600)}';
     final r = await http
         .post(Uri.parse('${g.root}/v1/chat/completions'),
             headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},

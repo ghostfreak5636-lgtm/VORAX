@@ -21,6 +21,7 @@ import 'playground_page.dart';
 import 'game_page.dart';
 import 'sim_page.dart';
 import 'workshop_page.dart';
+import 'library_page.dart';
 
 void main() => runApp(const App());
 
@@ -928,6 +929,15 @@ class _ChatPageState extends State<ChatPage> {
     } catch (_) {
       // best-effort only; never interrupt the chat over this
     }
+  }
+
+  Future<void> _reloadMemory() async {
+    final p = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      memoryNotes = p.getString('memoryNotes') ?? memoryNotes;
+      memoryOn = p.getBool('memoryOn') ?? memoryOn;
+    });
   }
 
   void openMemory() {
@@ -2191,7 +2201,7 @@ class _ChatPageState extends State<ChatPage> {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const SmartRoutingPage()));
                   break;
                 case 'memory':
-                  openMemory();
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const LibraryPage())).then((_) => _reloadMemory());
                   break;
                 case 'settings':
                   openSettings();
@@ -2217,7 +2227,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
-              PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory'))),
+              PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory and Files'))),
               PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),
               PopupMenuItem(value: 'world', child: ListTile(leading: Icon(Icons.villa_outlined), title: Text('AI World'))),
               PopupMenuItem(value: 'backup', child: ListTile(leading: Icon(Icons.save_alt), title: Text('Backup and restore'))),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'memory_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
 
@@ -128,6 +129,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     final g = gw ?? await Gateway.connect();
     gw = g;
     if (g == null) throw 'The built-in gateway is not running. Open the OMNILINK dashboard once, then try again.';
+    system = '$system${await MemoryStore.block(maxChars: 800)}';
     final r = await http
         .post(Uri.parse('${g.root}/v1/chat/completions'),
             headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
