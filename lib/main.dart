@@ -1412,6 +1412,21 @@ class _ChatPageState extends State<ChatPage> {
     return _Verdict('${p.name}: error $status');
   }
 
+  // A few plain words for why a provider was skipped, used in the "switched" notice.
+  String _why(String m) {
+    final s = m.toLowerCase();
+    if (s.contains('rate limited') || s.contains('429')) return 'hit its limit';
+    if (s.contains('credits')) return 'is out of credits';
+    if (s.contains('too large')) return 'could not take the message size';
+    if (s.contains('auth failed')) return 'rejected its key';
+    if (s.contains('not found')) return 'has no such model';
+    if (s.contains('empty reply')) return 'sent an empty reply';
+    if (s.contains('timeout') || s.contains('took too long')) return 'was too slow';
+    if (s.contains('error 5') || s.contains('socketexception') || s.contains('connection')) return 'is down';
+    if (s.contains('on-device')) return 'is not ready';
+    return 'failed';
+  }
+
   Future<void> send() => _sendCore(ctrl.text.trim(), true);
 
   Future<void> sendText(String t) => _sendCore(t, false);
@@ -1472,12 +1487,20 @@ class _ChatPageState extends State<ChatPage> {
     _toBottom();
 
     final hasImages = um.images.isNotEmpty;
-    // Try the active provider first, then every other eligible one, in order.
+    // Order: the chosen provider, then the other cloud ones, then the smart gateway (it picks the best linked AI itself),
+    // then anything on this phone or the home network last (works offline).
     // "Eligible" = not on cooldown, and if the message has images, prefer vision-capable providers first.
+    final others = providers.where((x) => x.name != prov.name && x.control != 'local').toList();
     var candidates = prov.control == 'local'
         ? [prov]
-        : [prov, ...providers.where((x) => x.name != prov.name && x.control != 'local')];
-    candidates = candidates.where((x) => !x.onCooldown).toList();
+        : [
+            prov,
+            ...others.where((x) => !x.isLocal),
+            ...others.where((x) => x.isSmart),
+            ...others.where((x) => x.isLocal && !x.isSmart),
+          ];
+    final readyNow = candidates.where((x) => !x.onCooldown).toList();
+    if (readyNow.isNotEmpty) candidates = readyNow; // if all are cooling down, try them anyway instead of giving up
     if (hasImages) {
       candidates.sort((a, b) {
         final av = a.visionCapable || _looksVisionCapable(a.name, a.model);
@@ -1487,6 +1510,12 @@ class _ChatPageState extends State<ChatPage> {
     }
 
     final errors = <String>[];
+    final skipped = <String>[]; // who was skipped and why, for the "switched" notice
+    void failed(Provider fp, String m) {
+      errors.add(m);
+      skipped.add('${fp.name} ${_why(m)}');
+    }
+
     var hist = msgs.where((m) => !identical(m, reply)).toList();
     var succeeded = false;
 
@@ -1506,6 +1535,8 @@ class _ChatPageState extends State<ChatPage> {
         );
         if (ok != true) continue;
       }
+      reply.text = ''; // a provider that broke half way must not leave its half answer in front of the next one
+      reply.cut = false;
       try {
         client = http.Client();
         final base = p.url.replaceAll(RegExp(r'/+$'), '');
@@ -1525,7 +1556,7 @@ class _ChatPageState extends State<ChatPage> {
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
-          errors.add(v.message);
+          failed(p, v.message);
           if (v.cooldownSecs != null) p.cooldownUntil = DateTime.now().add(Duration(seconds: v.cooldownSecs!));
           client?.close();
           client = null;
@@ -1534,10 +1565,18 @@ class _ChatPageState extends State<ChatPage> {
         thread.providerName = p.name;
         final route = res.headers['x-omnilink-route'] ?? '';
         final usedModel = res.headers['x-omnilink-model'] ?? '';
-        reply.via = route.isNotEmpty ? '${p.name} · $route${usedModel.isNotEmpty ? ' · $usedModel' : ''}' : p.name;
+        final viaBase = route.isNotEmpty ? '${p.name} · $route${usedModel.isNotEmpty ? ' · $usedModel' : ''}' : p.name;
+        final gwSkipped = res.headers['x-omnilink-switched'] ?? '';
+        final notes = <String>[];
+        if (skipped.isNotEmpty) notes.add('switched: ${skipped.join(', ')} → ${p.name}${p.isOnDevice ? ' (on this phone, offline)' : ''}');
+        if (gwSkipped.isNotEmpty) notes.add('gateway skipped: $gwSkipped');
+        reply.via = notes.isEmpty ? viaBase : '$viaBase\n↪ ${notes.join(' · ')}';
+        if (notes.isNotEmpty && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(duration: const Duration(seconds: 5), content: Text(notes.first)));
+        }
         p.lastUsed = DateTime.now();
         var lastUi = DateTime.now();
-        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(Duration(seconds: onDev ? 240 : 60))) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
           if (d == '[DONE]') break;
@@ -1556,6 +1595,7 @@ class _ChatPageState extends State<ChatPage> {
             if (ch['finish_reason'] == 'length') reply.cut = true;
           } catch (_) {}
         }
+        if (!stopped && reply.text.trim().isEmpty) throw 'sent an empty reply';
         if (mounted) setState(() {});
         _toBottom();
         succeeded = true;
@@ -1566,11 +1606,13 @@ class _ChatPageState extends State<ChatPage> {
           break;
         }
         final em = e.toString();
-        errors.add(p.isOnDevice && (em.contains('Connection') || em.contains('SocketException'))
-            ? 'On-device: the background engine is not running. Open the app again or check battery restrictions.'
-            : p.isOnDevice && e is TimeoutException
-                ? 'On-device: the model took too long to start. Try a smaller model.'
-                : '${p.name}: $e');
+        failed(
+            p,
+            p.isOnDevice && (em.contains('Connection') || em.contains('SocketException'))
+                ? 'On-device: the background engine is not running. Open the app again or check battery restrictions.'
+                : p.isOnDevice && e is TimeoutException
+                    ? 'On-device: the model took too long to start. Try a smaller model.'
+                    : '${p.name}: $e');
         client?.close();
         client = null;
       }
