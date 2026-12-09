@@ -33,4 +33,6 @@ Thinking models spend max_tokens on thinking, so give generous budgets and trim 
 3. Run code: run Python/JS the AI wrote, test it, report errors.
 4. Act on the phone: alarms, messages, open apps, read screen; every action needs the owner's tap to approve.
 5. Work on its own: scheduled/background tasks via a foreground service, with a report waiting.
+Done since: parts 1-5 above are built. Auto-switch (failover) is built: when a provider hits a limit or fails, the app tries the next one (chosen provider, other cloud, smart gateway, on-device last) and shows "switched: X hit its limit -> Y" under the reply and in a snackbar. The gateway ("auto" and agents) does the same inside and reports it in the response header `x-omnilink-switched`. A failed AI is skipped for a while (cooldown).
+Next: 6. a chat that can use the tools and web search. 7. self-upgrade with automatic build fixing.
 Also wanted: an auto-fix workflow (on a failed build, send the Dart errors to the owner's cloud model and commit the fix).
