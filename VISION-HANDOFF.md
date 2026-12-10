@@ -14,6 +14,7 @@ Flutter chat app "Vision" (package com.example.ai_coder) with a Kotlin gateway c
 
 ## Layout
 - lib/main.dart: chat UI, menu (Playground, Board game, Simulation Room, Workshop, Smart routing, Providers, Memory, Backup), Backup/Restore through clipboard.
+- lib/web_tools.dart: chat tools (web search, read page, run code, Library search, schedule task). See roadmap 6.
 - lib/native_bridge.dart: `NativeBridge.invoke(method)` over MethodChannel `vorax/native`; `Gateway.connect()` gives root, admin token, apiKey; `get/post/delete`.
 - lib/call_page.dart: voice call. Engines: cloud (Gemini hearing via recCapture + generateContent), phone (SpeechRecognizer), offline (Vosk).
 - lib/playground_page.dart: AI team group chat (JARVIS, FRIDAY, VODYANITSA, MARINER, ULTRON, EDITH, CLIPBOT, AMV, ONAIR) and HYDRA mode. Key 'playground_v1'.
@@ -34,5 +35,6 @@ Thinking models spend max_tokens on thinking, so give generous budgets and trim 
 4. Act on the phone: alarms, messages, open apps, read screen; every action needs the owner's tap to approve.
 5. Work on its own: scheduled/background tasks via a foreground service, with a report waiting.
 Done since: parts 1-5 above are built. Auto-switch (failover) is built: when a provider hits a limit or fails, the app tries the next one (chosen provider, other cloud, smart gateway, on-device last) and shows "switched: X hit its limit -> Y" under the reply and in a snackbar. The gateway ("auto" and agents) does the same inside and reports it in the response header `x-omnilink-switched`. A failed AI is skipped for a while (cooldown).
-Next: 6. a chat that can use the tools and web search. 7. self-upgrade with automatic build fixing.
+6. Chat with tools and web search is built: lib/web_tools.dart (WebTools: web_search via DuckDuckGo with Wikipedia fallback, web_read with a block on localhost/private addresses and non-80/443 ports, notes_search over the Library, schedule with owner approval; CodeRunner: run_code in a hidden WebView, JS offline, Python via Pyodide). The chat asks with a ```tool JSON block, main.dart `_afterTools` runs it and sends a [tool results] message back (max 4 rounds). Settings: Phone & bubble -> Web and tools (default on).
+Next: 7. self-upgrade with automatic build fixing.
 Also wanted: an auto-fix workflow (on a failed build, send the Dart errors to the owner's cloud model and commit the fix).
