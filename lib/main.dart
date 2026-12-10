@@ -1555,7 +1555,7 @@ class _ChatPageState extends State<ChatPage> {
             ..._buildMessages(p, hist, um),
           ],
         });
-        final res = await client!.send(req).timeout(Duration(seconds: onDev ? 240 : 60));
+        final res = await client!.send(req).timeout(Duration(seconds: onDev ? 240 : (p.isSmart ? 180 : 90)));
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
@@ -1579,7 +1579,7 @@ class _ChatPageState extends State<ChatPage> {
         }
         p.lastUsed = DateTime.now();
         var lastUi = DateTime.now();
-        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(Duration(seconds: onDev ? 240 : 60))) {
+        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(Duration(seconds: onDev ? 240 : (p.isSmart ? 150 : 90)))) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
           if (d == '[DONE]') break;
@@ -1597,6 +1597,9 @@ class _ChatPageState extends State<ChatPage> {
             }
             if (ch['finish_reason'] == 'length') reply.cut = true;
           } catch (_) {}
+        }
+        if (!stopped && onDev && reply.text.length < 400 && reply.text.contains('on-device model is still busy')) {
+          throw 'On-device: the model is still busy with an earlier answer. Wait a minute, or free the memory in On-device models.';
         }
         if (!stopped && reply.text.trim().isEmpty) throw 'sent an empty reply';
         if (mounted) setState(() {});
