@@ -26,6 +26,7 @@ import 'codelab_page.dart';
 import 'phone_agent_page.dart';
 import 'tasks_page.dart';
 import 'web_tools.dart';
+import 'upgrade_page.dart';
 
 void main() => runApp(const App());
 
@@ -2322,6 +2323,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'workshop':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const WorkshopPage()));
                   break;
+                case 'upgrade':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const UpgradePage()));
+                  break;
                 case 'sim':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const SimPage()));
                   break;
@@ -2355,6 +2359,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
               PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
+              PopupMenuItem(value: 'upgrade', child: ListTile(leading: Icon(Icons.system_update), title: Text('Upgrade Vision (self-upgrade)'))),
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
