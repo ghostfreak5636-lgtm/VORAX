@@ -10,10 +10,12 @@ Flutter chat app "Vision" (package com.example.ai_coder) with a Kotlin gateway c
 2. Do not change the pinned engine `litertlm-android:0.16.1` (newer versions crash on EMUI 12).
 3. The sandbox usually has no Dart/Kotlin compiler. Be careful with: apostrophes inside single-quoted Dart strings (escape them), const widgets with non-const children, missing imports.
 4. Keep HYDRA's safety rules (public data only, no fake accounts or reviews, paper trading only, BOSS approval for spending/contact/irreversible actions). Do not build anything that hacks, spies, impersonates or steals credentials.
-5. Send whole replacement files, not snippets. Owner uploads: .dart -> lib/, pubspec.yaml -> repo root, build.yml -> .github/workflows/, native.zip -> repo root.
+5. Send whole replacement files, not snippets. Owner uploads: .dart -> lib/, pubspec.yaml -> repo root, build.yml and autofix.yml -> .github/workflows/, native.zip -> repo root.
 
 ## Layout
 - lib/main.dart: chat UI, menu (Playground, Board game, Simulation Room, Workshop, Smart routing, Providers, Memory, Backup), Backup/Restore through clipboard.
+- lib/upgrade_page.dart: self-upgrade screen (see roadmap 7). Do not let the AI edit it.
+- .github/workflows/autofix.yml: build auto-repair (see roadmap 7).
 - lib/web_tools.dart: chat tools (web search, read page, run code, Library search, schedule task). See roadmap 6.
 - lib/native_bridge.dart: `NativeBridge.invoke(method)` over MethodChannel `vorax/native`; `Gateway.connect()` gives root, admin token, apiKey; `get/post/delete`.
 - lib/call_page.dart: voice call. Engines: cloud (Gemini hearing via recCapture + generateContent), phone (SpeechRecognizer), offline (Vosk).
@@ -36,5 +38,5 @@ Thinking models spend max_tokens on thinking, so give generous budgets and trim 
 5. Work on its own: scheduled/background tasks via a foreground service, with a report waiting.
 Done since: parts 1-5 above are built. Auto-switch (failover) is built: when a provider hits a limit or fails, the app tries the next one (chosen provider, other cloud, smart gateway, on-device last) and shows "switched: X hit its limit -> Y" under the reply and in a snackbar. The gateway ("auto" and agents) does the same inside and reports it in the response header `x-omnilink-switched`. A failed AI is skipped for a while (cooldown).
 6. Chat with tools and web search is built: lib/web_tools.dart (WebTools: web_search via DuckDuckGo with Wikipedia fallback, web_read with a block on localhost/private addresses and non-80/443 ports, notes_search over the Library, schedule with owner approval; CodeRunner: run_code in a hidden WebView, JS offline, Python via Pyodide). The chat asks with a ```tool JSON block, main.dart `_afterTools` runs it and sends a [tool results] message back (max 4 rounds). Settings: Phone & bubble -> Web and tools (default on).
-Next: 7. self-upgrade with automatic build fixing.
-Also wanted: an auto-fix workflow (on a failed build, send the Dart errors to the owner's cloud model and commit the fix).
+7. Self-upgrade with automatic build fixing is built. (a) lib/upgrade_page.dart (menu: Upgrade Vision): owner types a change, the app reads lib/*.dart from GitHub with the owner's fine-grained token (kept in SharedPreferences, never sent to an AI), asks the gateway model `auto` for a plan and then search/replace edits (`=== EDIT path / --- OLD / --- NEW / === END`, `=== CREATE path`), shows them for approval, commits ONE commit through the Git Data API, then polls Actions and shows the release download link. Only lib/*.dart may change; lib/upgrade_page.dart itself is protected. Undo = a new commit that restores the previous tree. (b) .github/workflows/autofix.yml: runs when `Build APK` fails; runs flutter analyze, asks Gemini then Groq (or AUTOFIX_* custom) for small edits, keeps them only if the error count drops, commits `autofix: ...` (max 3 in a row) and starts a new build with `gh workflow run build.yml` (a push by the workflow token does not trigger builds by itself). Secrets needed in the repo: GEMINI_API_KEY and/or GROQ_API_KEY. Dart errors only: Kotlin/Gradle failures are reported in the run summary, not fixed.
+Next ideas: scheduled tasks that can use web search; autofix for Kotlin in native.zip.
