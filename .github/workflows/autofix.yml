@@ -1,0 +1,236 @@
+name: Auto-fix build
+# When "Build APK" fails because of Dart errors, this asks your cloud AI for a small fix, checks that the fix
+# really lowers the number of errors, commits it and starts a new build. It tries at most 3 times in a row.
+# Setup (once): repo Settings > Secrets and variables > Actions > New repository secret:
+#   GEMINI_API_KEY and/or GROQ_API_KEY   (it tries them in that order; any one is enough)
+# Optional repository variables: AUTOFIX_GEMINI_MODEL, AUTOFIX_GROQ_MODEL (to change the model names).
+# Any other OpenAI-compatible AI: secret AUTOFIX_API_KEY + variables AUTOFIX_BASE_URL and AUTOFIX_MODEL.
+on:
+  workflow_run:
+    workflows: ["Build APK"]
+    types: [completed]
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: autofix
+  cancel-in-progress: false
+jobs:
+  fix:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          fetch-depth: 10
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android project (same as the build)
+        run: |
+          flutter create --platforms=android --project-name ai_coder build_app
+          cp pubspec.yaml build_app/pubspec.yaml
+          (cd build_app && flutter pub get > /dev/null 2>&1 || true)
+      - name: Try to fix the Dart errors
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          AUTOFIX_API_KEY: ${{ secrets.AUTOFIX_API_KEY }}
+          AUTOFIX_BASE_URL: ${{ vars.AUTOFIX_BASE_URL }}
+          AUTOFIX_MODEL: ${{ vars.AUTOFIX_MODEL }}
+          AUTOFIX_GEMINI_MODEL: ${{ vars.AUTOFIX_GEMINI_MODEL }}
+          AUTOFIX_GROQ_MODEL: ${{ vars.AUTOFIX_GROQ_MODEL }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, json, shutil, subprocess, urllib.request, urllib.error
+
+          SUMMARY = os.environ.get('GITHUB_STEP_SUMMARY')
+          BRANCH = os.environ['BRANCH']
+
+          def say(text):
+              print(text)
+              if SUMMARY:
+                  with open(SUMMARY, 'a', encoding='utf-8') as f:
+                      f.write(text + '\n')
+
+          def sh(cmd, cwd=None):
+              p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+              return p.returncode, (p.stdout or '') + (p.stderr or '')
+
+          # ---- guards: only fix the newest commit, and never loop forever
+          rc, head = sh(['git', 'rev-parse', 'HEAD'])
+          if head.strip() != os.environ['HEAD_SHA']:
+              say('## Auto-fix skipped\nA newer commit exists on this branch, so this old failure is not fixed.')
+              sys.exit(0)
+          rc, subjects = sh(['git', 'log', '-n', '4', '--format=%s'])
+          streak = 0
+          for s in subjects.splitlines():
+              if s.startswith('autofix'):
+                  streak += 1
+              else:
+                  break
+          if streak >= 3:
+              say('## Auto-fix stopped\nThree automatic fixes in a row did not make the build pass. Send the Dart errors to an AI by hand.')
+              sys.exit(0)
+
+          # ---- analysis
+          ERR = re.compile(r'^\s*error • (.*?) • (lib/[^\s:]+):(\d+):(\d+) • (\S+)\s*$')
+
+          def analyze():
+              shutil.rmtree('build_app/lib', ignore_errors=True)
+              shutil.copytree('lib', 'build_app/lib')
+              rc, out = sh(['flutter', 'analyze', '--no-fatal-infos', '--no-fatal-warnings'], cwd='build_app')
+              errs = []
+              for line in out.splitlines():
+                  m = ERR.match(line)
+                  if m:
+                      errs.append({'msg': m.group(1), 'file': m.group(2), 'line': int(m.group(3)), 'code': m.group(5)})
+              return errs
+
+          def show(errs):
+              return '\n'.join('%s:%d  %s (%s)' % (e['file'], e['line'], e['msg'], e['code']) for e in errs[:40])
+
+          errs0 = analyze()
+          if not errs0:
+              rc, log = sh(['gh', 'run', 'view', os.environ['RUN_ID'], '--log-failed'])
+              tail = '\n'.join(log.splitlines()[-40:])
+              say('## Auto-fix: not a Dart error\nThe Dart code is clean, so the failure is somewhere else (Kotlin, Gradle or signing). Last lines of the failed step:\n```\n' + tail + '\n```')
+              sys.exit(0)
+
+          # ---- AI providers, tried in order
+          def providers():
+              out = []
+              k = os.environ.get('GEMINI_API_KEY', '').strip()
+              if k:
+                  out.append(('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', k,
+                              os.environ.get('AUTOFIX_GEMINI_MODEL', '').strip() or 'gemini-3.8-flash'))
+              k = os.environ.get('GROQ_API_KEY', '').strip()
+              if k:
+                  out.append(('groq', 'https://api.groq.com/openai/v1/chat/completions', k,
+                              os.environ.get('AUTOFIX_GROQ_MODEL', '').strip() or 'llama-3.3-70b-versatile'))
+              k = os.environ.get('AUTOFIX_API_KEY', '').strip()
+              u = os.environ.get('AUTOFIX_BASE_URL', '').strip().rstrip('/')
+              m = os.environ.get('AUTOFIX_MODEL', '').strip()
+              if k and u and m:
+                  out.append(('custom', u + '/chat/completions', k, m))
+              return out
+
+          PROVS = providers()
+          if not PROVS:
+              say('## Auto-fix needs a key\nAdd a repository secret named GEMINI_API_KEY or GROQ_API_KEY (Settings > Secrets and variables > Actions). The errors it would fix:\n```\n' + show(errs0) + '\n```')
+              sys.exit(0)
+
+          def ask(system, user):
+              for name, url, key, model in PROVS:
+                  body = json.dumps({'model': model, 'temperature': 0.1, 'max_tokens': 8000,
+                                     'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}]}).encode('utf-8')
+                  req = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json',
+                                               'Authorization': 'Bearer ' + key, 'User-Agent': 'vision-autofix/1.0'})
+                  try:
+                      with urllib.request.urlopen(req, timeout=240) as r:
+                          j = json.loads(r.read().decode('utf-8'))
+                      text = j['choices'][0]['message']['content']
+                      if text and text.strip():
+                          print('answered by', name, model)
+                          return text
+                  except urllib.error.HTTPError as e:
+                      print('provider', name, 'failed with HTTP', e.code)
+                  except Exception as e:
+                      print('provider', name, 'failed:', type(e).__name__)
+              return None
+
+          SYSTEM = ('You fix compile errors in a Flutter (Dart) app. Nobody can run the compiler for you, so be careful and change as little as possible. '
+                    'Typical causes: an apostrophe inside a single-quoted string (use double quotes or escape it), const on a widget that has non-const children, '
+                    'a missing import, a wrong name, a missing await or async, a null-safety mistake. '
+                    'Never remove a feature to hide an error. Reply ONLY in this exact format, one block per change, nothing else:\n'
+                    '=== EDIT lib/file.dart\n--- OLD\nlines copied EXACTLY from the code shown (2 to 12 lines, must occur once in the file)\n--- NEW\nthe corrected lines (never empty)\n=== END')
+
+          def window(path, wanted):
+              src = open(path, encoding='utf-8').read().split('\n')
+              spans = sorted((max(1, l - 30), min(len(src), l + 30)) for l in wanted)
+              merged = []
+              for a, b in spans:
+                  if merged and a <= merged[-1][1] + 5:
+                      merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                  else:
+                      merged.append((a, b))
+              return '\n'.join('--- %s lines %d-%d ---\n%s' % (path, a, b, '\n'.join(src[a - 1:b])) for a, b in merged)
+
+          def prompt(errs, feedback):
+              errs = errs[:12]
+              byfile = {}
+              for e in errs:
+                  byfile.setdefault(e['file'], []).append(e['line'])
+              code = '\n\n'.join(window(f, ls) for f, ls in byfile.items())
+              p = 'Compiler errors:\n' + show(errs) + '\n\nCode around them:\n' + code
+              if feedback:
+                  p += '\n\nNote about your last try: ' + feedback
+              return p[:30000]
+
+          EDIT = re.compile(r'^=== EDIT (\S+)[ \t]*\n--- OLD[ \t]*\n([\s\S]*?)\n--- NEW[ \t]*\n([\s\S]*?)\n=== END', re.M)
+
+          def apply(reply, snap):
+              lines = [l for l in reply.split('\n') if not l.strip().startswith('```')]
+              good, bad = 0, []
+              for m in EDIT.finditer('\n'.join(lines)):
+                  f, old, new = m.group(1), m.group(2), m.group(3)
+                  if not re.match(r'^lib/[A-Za-z0-9_]+\.dart$', f) or not os.path.isfile(f):
+                      bad.append('file not allowed: ' + f)
+                      continue
+                  txt = open(f, encoding='utf-8').read()
+                  if not old.strip() or txt.count(old) != 1:
+                      bad.append('the OLD text did not match exactly once in ' + f)
+                      continue
+                  snap.setdefault(f, txt)
+                  open(f, 'w', encoding='utf-8').write(txt.replace(old, new))
+                  good += 1
+              return good, bad
+
+          cur = errs0
+          feedback = ''
+          for rnd in range(3):
+              if not cur:
+                  break
+              reply = ask(SYSTEM, prompt(cur, feedback))
+              if not reply:
+                  say('No AI answered (limit or down). Stopping this round.')
+                  break
+              snap = {}
+              good, bad = apply(reply, snap)
+              if good == 0:
+                  feedback = 'None of your edits applied: ' + '; '.join(bad[:3]) + '. Copy the OLD lines exactly.'
+                  continue
+              new = analyze()
+              if len(new) < len(cur):
+                  cur = new
+                  feedback = ''
+              else:
+                  for f, txt in snap.items():
+                      open(f, 'w', encoding='utf-8').write(txt)
+                  feedback = 'Your edit did not lower the number of errors (%d before, %d after), so it was undone. Look for the real cause.' % (len(cur), len(new))
+
+          if len(cur) >= len(errs0):
+              say('## Auto-fix could not lower the errors (%d)\nNothing was committed. Errors:\n```\n%s\n```\nSend them to an AI by hand.' % (len(errs0), show(errs0)))
+              sys.exit(0)
+
+          sh(['git', 'config', 'user.name', 'github-actions'])
+          sh(['git', 'config', 'user.email', 'actions@users.noreply.github.com'])
+          sh(['git', 'add', 'lib'])
+          msg = 'autofix: Dart errors %d -> %d' % (len(errs0), len(cur))
+          sh(['git', 'commit', '-m', msg])
+          rc, out = sh(['git', 'push', 'origin', 'HEAD:' + BRANCH])
+          if rc != 0:
+              say('## Auto-fix could not push\n```\n' + out[-600:] + '\n```')
+              sys.exit(0)
+          # a push made with the workflow token does not start a build by itself, so start it here
+          rc, out = sh(['gh', 'workflow', 'run', 'build.yml', '--ref', BRANCH])
+          say('## Auto-fix committed\n%s. A new build was started%s.' % (msg, '' if rc == 0 else ' (could not start it: ' + out[-200:] + ')'))
+          if cur:
+              say('Errors still left:\n```\n' + show(cur) + '\n```')
+          PY
