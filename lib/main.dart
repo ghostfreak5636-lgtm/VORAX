@@ -500,6 +500,12 @@ const presets = <String, List<String>>{
   'OpenAI': ['https://api.openai.com/v1', 'gpt-4o'],
   'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-2.5-flash'],
   'OpenRouter free vision': ['https://openrouter.ai/api/v1', 'qwen/qwen2.5-vl-32b-instruct:free'],
+  'NVIDIA (free, vision)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+  'NVIDIA (free, strongest)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b'],
+  'NVIDIA (free, Kimi)': ['https://integrate.api.nvidia.com/v1', 'moonshotai/kimi-k3.1-pro'],
+  'NVIDIA (free, Mistral Large)': ['https://integrate.api.nvidia.com/v1', 'mistralai/mistral-large-4-1t-a52b'],
+  'NVIDIA (free, GLM)': ['https://integrate.api.nvidia.com/v1', 'z-ai/glm-5.3-flash'],
+  'NVIDIA (free, MiniMax)': ['https://integrate.api.nvidia.com/v1', 'minimaxai/minimax-m3.1-flash'],
   'Mistral': ['https://api.mistral.ai/v1', 'mistral-small-latest'],
   'Groq (free)': ['https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'],
   'On-device (built in)': ['http://127.0.0.1:8787/v1', 'local'],
@@ -523,7 +529,14 @@ bool _looksVisionCapable(String name, String model) {
       m.contains('gemini') ||
       m.contains('gpt-4o') ||
       m.contains('pixtral') ||
-      m.contains('mistral-small');
+      m.contains('mistral-small') ||
+      m.contains('mistral-large') ||
+      m.contains('-vl-') ||
+      m.contains('paligemma') ||
+      m.contains('cosmos') ||
+      m.contains('kimi-k3') ||
+      m.contains('gemma-3') ||
+      m.contains('gemma-4');
 }
 
 class _Verdict {
