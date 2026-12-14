@@ -1,7 +1,10 @@
 // One voice box for the whole app. Every screen (chat, call, simulation, playground) speaks through it,
 // and every agent has its own voice.
 //
-// Order of voices: 1) Gemini natural voice (free key, needs internet), 2) the phone's own voice as backup.
+// The voice tree (tried top to bottom, each branch has its own rest timer when it fails or runs out):
+//   1) Gemini voice models (each model has its own free quota; each Gemini key in Providers adds more roots)
+//   2) Groq Orpheus voice (if a Groq key is in Providers)
+//   3) the phone's own voice, which always works
 // Each agent gets a different Gemini voice, and a different pitch and speed on the phone voice.
 import 'dart:async';
 import 'dart:convert';
@@ -92,7 +95,8 @@ class VoiceBox {
   bool _ttsReady = false;
   Completer<void>? _wait;
   int _gen = 0;
-  DateTime _onlineBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  final Map<String, DateTime> _restUntil = {}; // branch name -> when it may be tried again
+  String lastVia = '';
   final Map<String, Uint8List> _cache = {};
   final List<String> _cacheOrder = [];
 
@@ -104,7 +108,8 @@ class VoiceBox {
   String engine = '';
   String phoneVoiceName = '';
   String phoneVoiceLocale = '';
-  String _key = '';
+  List<String> _geminiKeys = [];
+  String _groqKey = '';
   Map<String, String> _map = {};
 
   bool _live = false; // true once the chat screen has pushed its live settings
@@ -138,14 +143,17 @@ class VoiceBox {
         final j = jsonDecode(raw);
         if (j is Map) j.forEach((k, v) => _map[k.toString()] = v.toString());
       }
-      _key = '';
+      _geminiKeys = [];
+      _groqKey = '';
       final provs = jsonDecode(p.getString('providers') ?? '[]');
       if (provs is List) {
         for (final e in provs) {
-          if (e is Map && (e['url'] ?? '').toString().contains('generativelanguage.googleapis.com') && (e['key'] ?? '').toString().trim().isNotEmpty) {
-            _key = e['key'].toString().trim();
-            break;
-          }
+          if (e is! Map) continue;
+          final url = (e['url'] ?? '').toString();
+          final k = (e['key'] ?? '').toString().trim();
+          if (k.isEmpty) continue;
+          if (url.contains('generativelanguage.googleapis.com') && !_geminiKeys.contains(k)) _geminiKeys.add(k);
+          if (url.contains('api.groq.com') && _groqKey.isEmpty) _groqKey = k;
         }
       }
     } catch (_) {}
@@ -163,7 +171,7 @@ class VoiceBox {
     phoneVoiceLocale = phoneLocale;
   }
 
-  bool get hasGeminiKey => _key.isNotEmpty;
+  bool get hasGeminiKey => _geminiKeys.isNotEmpty || _groqKey.isNotEmpty;
 
   String voiceFor(String who) {
     if (who.startsWith('cast:')) {
@@ -232,23 +240,25 @@ class VoiceBox {
     lastError = '';
     lastUsedPhone = false;
     final chunks = _split(clean.length > 6000 ? clean.substring(0, 6000) : clean, 800);
-    final useOnline = online && _key.isNotEmpty && DateTime.now().isAfter(_onlineBlockedUntil);
+    final useOnline = online && hasGeminiKey;
     if (!useOnline) {
       lastUsedPhone = true;
+      lastVia = 'phone';
       await _phone(clean.length > 3500 ? clean.substring(0, 3500) : clean, who, my);
       return;
     }
     final voice = voiceFor(who);
-    Future<Uint8List?> next = _synth(chunks[0], voice, fast);
+    Future<Uint8List?> next = _synth(chunks[0], who, voice, fast);
     for (var i = 0; i < chunks.length; i++) {
       if (my != _gen) return;
       final bytes = await next;
       // start the next chunk while this one plays
-      next = (i + 1 < chunks.length) ? _synth(chunks[i + 1], voice, fast) : Future<Uint8List?>.value(null);
+      next = (i + 1 < chunks.length) ? _synth(chunks[i + 1], who, voice, fast) : Future<Uint8List?>.value(null);
       if (my != _gen) return;
       if (bytes == null) {
         // online voice failed: the phone voice reads the rest
         lastUsedPhone = true;
+        lastVia = 'phone';
         await _phone(chunks.sublist(i).join(' '), who, my);
         return;
       }
@@ -351,22 +361,117 @@ class VoiceBox {
     }
   }
 
-  // ---------------------------------------------------------------- Gemini natural voice
-  Future<Uint8List?> _synth(String text, String voice, bool fast) async {
+  // ---------------------------------------------------------------- the online voice tree
+  // Groq has six English voices; each speaker gets one.
+  static const Map<String, String> _groqVoice = {
+    'vision': 'hannah',
+    'jarvis': 'austin',
+    'friday': 'autumn',
+    'vodyanitsa': 'diana',
+    'mariner': 'troy',
+    'ultron': 'troy',
+    'edith': 'hannah',
+    'clipbot': 'daniel',
+    'amv': 'daniel',
+    'onair': 'austin',
+    'narrator': 'daniel',
+  };
+  static const List<String> _geminiModels = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts'];
+
+  bool _resting(String branch) {
+    final t = _restUntil[branch];
+    return t != null && DateTime.now().isBefore(t);
+  }
+
+  void _rest(String branch, int status) {
+    // 429 = out of quota for now; 401/403/404 = this branch is not set up for the key; anything else = short pause
+    final secs = status == 429 ? 90 : ((status == 401 || status == 403 || status == 404) ? 600 : 20);
+    _restUntil[branch] = DateTime.now().add(Duration(seconds: secs));
+  }
+
+  Future<Uint8List?> _synth(String text, String who, String voice, bool fast) async {
     final ck = voice + '|' + text;
     final hit = _cache[ck];
-    if (hit != null) return hit;
+    if (hit != null) {
+      lastVia = 'gemini (saved clip)';
+      return hit;
+    }
     final secs = fast ? 12 : 40;
-    final headers = {'Content-Type': 'application/json', 'x-goog-api-key': _key};
-    String err = '';
-    // Current API
+    var tried = 0;
+    var errs = <String>[];
+    // Branch 1: Gemini, every key, every voice model
+    for (var ki = 0; ki < _geminiKeys.length; ki++) {
+      for (final model in _geminiModels) {
+        if (fast && tried >= 2) break;
+        final branch = 'gemini:$ki:$model';
+        if (_resting(branch)) continue;
+        tried++;
+        final r = await _gemini(_geminiKeys[ki], model, text, voice, secs);
+        if (r.bytes != null) {
+          lastVia = 'gemini ${model.replaceFirst('gemini-', '')}${ki > 0 ? ' (key ${ki + 1})' : ''}';
+          return _remember(ck, r.bytes!);
+        }
+        errs.add('$model ${r.err}');
+        _rest(branch, r.status);
+      }
+    }
+    // Branch 2: Groq Orpheus
+    if (_groqKey.isNotEmpty && !_resting('groq') && !(fast && tried >= 2)) {
+      tried++;
+      final r = await _groq(text, _groqVoice[who] ?? 'hannah', secs);
+      if (r.bytes != null) {
+        lastVia = 'groq orpheus';
+        return r.bytes;
+      }
+      errs.add('groq ${r.err}');
+      _rest('groq', r.status);
+    }
+    lastError = errs.isEmpty ? 'Every online voice is resting.' : errs.take(3).join(' | ');
+    return null;
+  }
+
+  Future<_Clip> _gemini(String key, String model, String text, String voice, int secs) async {
+    final headers = {'Content-Type': 'application/json', 'x-goog-api-key': key};
     try {
+      if (model.startsWith('gemini-2.5')) {
+        // older API shape
+        final r = await http
+            .post(
+              Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+              headers: headers,
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': text}
+                    ]
+                  }
+                ],
+                'generationConfig': {
+                  'responseModalities': ['AUDIO'],
+                  'speechConfig': {
+                    'voiceConfig': {
+                      'prebuiltVoiceConfig': {'voiceName': voice}
+                    }
+                  }
+                },
+              }),
+            )
+            .timeout(Duration(seconds: secs));
+        if (r.statusCode == 200) {
+          final j = jsonDecode(utf8.decode(r.bodyBytes));
+          final d = j['candidates'][0]['content']['parts'][0]['inlineData']['data'];
+          if (d is String) return _Clip(_wav(base64Decode(d)), 200, '');
+          return _Clip(null, 200, 'no audio');
+        }
+        return _Clip(null, r.statusCode, 'error ${r.statusCode}');
+      }
       final r = await http
           .post(
             Uri.parse('https://generativelanguage.googleapis.com/v1beta/interactions'),
             headers: headers,
             body: jsonEncode({
-              'model': 'gemini-3.8-flash-tts',
+              'model': model,
               'input': [
                 {
                   'type': 'user_input',
@@ -392,57 +497,66 @@ class VoiceBox {
             if (c is Map && c['data'] is String) data = c['data'] as String;
           }
         }
-        if (data != null) return _remember(ck, base64Decode(data));
-        err = 'No audio came back.';
-      } else {
-        err = 'Error ${r.statusCode}.';
-        if (r.statusCode == 429) _onlineBlockedUntil = DateTime.now().add(const Duration(seconds: 45));
+        if (data != null) return _Clip(base64Decode(data), 200, '');
+        return _Clip(null, 200, 'no audio');
       }
+      return _Clip(null, r.statusCode, 'error ${r.statusCode}');
     } catch (e) {
-      err = e.toString();
+      return _Clip(null, 0, 'failed');
     }
-    if (fast) {
-      lastError = err;
-      return null;
-    }
-    // Older API as a backup
+  }
+
+  // Groq takes 200 characters at a time, so a long piece is cut up, fetched together, and joined into one clip.
+  Future<_Clip> _groq(String text, String voice, int secs) async {
     try {
-      final r = await http
-          .post(
-            Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent'),
-            headers: headers,
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': text}
-                  ]
-                }
-              ],
-              'generationConfig': {
-                'responseModalities': ['AUDIO'],
-                'speechConfig': {
-                  'voiceConfig': {
-                    'prebuiltVoiceConfig': {'voiceName': voice}
-                  }
-                }
-              },
-            }),
-          )
-          .timeout(Duration(seconds: secs));
-      if (r.statusCode == 200) {
-        final j = jsonDecode(utf8.decode(r.bodyBytes));
-        final d = j['candidates'][0]['content']['parts'][0]['inlineData']['data'];
-        if (d is String) return _remember(ck, _wav(base64Decode(d)));
-      } else if (err.isEmpty) {
-        err = 'Error ${r.statusCode}.';
-        if (r.statusCode == 429) _onlineBlockedUntil = DateTime.now().add(const Duration(seconds: 45));
+      final parts = _split(text, 190);
+      if (parts.length > 5) parts.removeRange(5, parts.length);
+      final results = await Future.wait(parts.map((p) async {
+        final r = await http
+            .post(
+              Uri.parse('https://api.groq.com/openai/v1/audio/speech'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $_groqKey'},
+              body: jsonEncode({'model': 'canopylabs/orpheus-v1-english', 'input': p, 'voice': voice, 'response_format': 'wav'}),
+            )
+            .timeout(Duration(seconds: secs));
+        return r;
+      }));
+      for (final r in results) {
+        if (r.statusCode != 200) return _Clip(null, r.statusCode, 'error ${r.statusCode}');
       }
+      final joined = _joinWav([for (final r in results) r.bodyBytes]);
+      if (joined == null) return _Clip(null, 200, 'bad audio');
+      return _Clip(joined, 200, '');
     } catch (e) {
-      if (err.isEmpty) err = e.toString();
+      return _Clip(null, 0, 'failed');
     }
-    lastError = err;
-    return null;
+  }
+
+  // Joins WAV clips of the same format into one.
+  Uint8List? _joinWav(List<Uint8List> clips) {
+    int dataAt(Uint8List b) {
+      for (var i = 12; i + 8 <= b.length; i++) {
+        if (b[i] == 0x64 && b[i + 1] == 0x61 && b[i + 2] == 0x74 && b[i + 3] == 0x61) return i + 8;
+      }
+      return -1;
+    }
+
+    if (clips.isEmpty) return null;
+    final first = clips[0];
+    final f = dataAt(first);
+    if (f < 0) return null;
+    if (clips.length == 1) return first;
+    final pcm = <int>[...first.sublist(f)];
+    for (var k = 1; k < clips.length; k++) {
+      final d = dataAt(clips[k]);
+      if (d < 0) return null;
+      pcm.addAll(clips[k].sublist(d));
+    }
+    final out = Uint8List.fromList([...first.sublist(0, f), ...pcm]);
+    final bd = ByteData.view(out.buffer);
+    bd.setUint32(4, out.length - 8, Endian.little);
+    bd.setUint32(f - 4, pcm.length, Endian.little);
+    return out;
   }
 
   Uint8List _remember(String key, Uint8List b) {
@@ -477,4 +591,11 @@ class VoiceBox {
     h.setUint32(40, pcm.length, Endian.little);
     return Uint8List.fromList([...h.buffer.asUint8List(), ...pcm]);
   }
+}
+
+class _Clip {
+  final Uint8List? bytes;
+  final int status;
+  final String err;
+  _Clip(this.bytes, this.status, this.err);
 }
