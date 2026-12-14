@@ -9,6 +9,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'voice.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -805,6 +806,7 @@ class _ChatPageState extends State<ChatPage> {
       ttsEngine = p.getString('ttsEngine') ?? '';
       ttsOnline = p.getBool('ttsOnline') ?? true;
       ttsGeminiVoice = p.getString('ttsGeminiVoice') ?? 'Kore';
+      VoiceBox.I.load();
       ttsVoiceName = p.getString('ttsVoiceName') ?? '';
       ttsVoiceLocale = p.getString('ttsVoiceLocale') ?? '';
       ttsRate = p.getDouble('ttsRate') ?? 0.5;
@@ -1335,29 +1337,23 @@ class _ChatPageState extends State<ChatPage> {
     return null;
   }
 
-  Future<void> speak(String t) async {
-    final clean = t.replaceAll(phoneRx, ' ').replaceAll(fileBlockRx, ' ').replaceAll(RegExp(r'^@@@.*$', multiLine: true), ' ').replaceAll(RegExp(r'```[\s\S]*?```'), ' code block. ');
+  Future<void> speak(String t, {String who = 'vision'}) async {
+    final clean = t.replaceAll(phoneRx, ' ').replaceAll(fileBlockRx, ' ');
     await tts.stop();
     await player.stop();
-    final gk = _geminiKey;
-    if (ttsOnline && gk.isNotEmpty) {
-      final plain = clean.replaceAll(RegExp(r'[*#`_>]'), '').replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (plain.isNotEmpty) {
-        final bytes = await _geminiAudio(plain.length > 1500 ? plain.substring(0, 1500) : plain, gk);
-        if (bytes != null) {
-          try {
-            await player.play(BytesSource(bytes));
-            return;
-          } catch (e) {
-            _voiceError = 'Could not play the audio: $e';
-          }
-        }
-        if (mounted && _voiceError.isNotEmpty) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Online voice failed, using the phone voice. $_voiceError')));
-        }
-      }
+    VoiceBox.I.apply(
+      onlineOn: ttsOnline,
+      gemini: ttsGeminiVoice,
+      speed: ttsRate,
+      tone: ttsPitch,
+      ttsEngine: ttsEngine,
+      phoneName: ttsVoiceName,
+      phoneLocale: ttsVoiceLocale,
+    );
+    await VoiceBox.I.speak(clean, who: who);
+    if (mounted && ttsOnline && VoiceBox.I.lastUsedPhone && VoiceBox.I.lastError.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Online voice failed, used the phone voice. ${VoiceBox.I.lastError}')));
     }
-    await tts.speak(clean.length > 3500 ? clean.substring(0, 3500) : clean);
   }
 
   // keepImages: false flattens this message to plain text (old turns, or any model that can't take images).
@@ -1645,7 +1641,7 @@ class _ChatPageState extends State<ChatPage> {
     client = null;
     if (mounted) setState(() => busy = false);
     _save();
-    if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text);
+    if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text, who: VoiceBox.whoFrom(reply.via));
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
     if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
     if (!reply.text.startsWith('Error')) _afterAgents(reply, manual);
@@ -2074,8 +2070,8 @@ class _ChatPageState extends State<ChatPage> {
                     isExpanded: true,
                     value: ttsGeminiVoice,
                     items: [
-                      for (final v in ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr', 'Sulafat', 'Achird', 'Gacrux', 'Algieba'])
-                        DropdownMenuItem(value: v, child: Text(v)),
+                      for (final e in VoiceBox.geminiVoices.entries)
+                        DropdownMenuItem(value: e.key, child: Text(e.key + ' (' + e.value + ')')),
                     ],
                     onChanged: (v) {
                       setState(() => ttsGeminiVoice = v ?? 'Kore');
@@ -2083,6 +2079,41 @@ class _ChatPageState extends State<ChatPage> {
                       _save();
                     },
                   ),
+              ],
+              if (_geminiKey.isNotEmpty && ttsOnline) ...[
+                const Divider(),
+                const Text('Agent voices', style: TextStyle(fontWeight: FontWeight.bold)),
+                const Text('Each agent speaks with its own voice in chat, calls, the simulation and the playground.', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                for (final who in VoiceBox.speakers.where((x) => x != 'vision'))
+                  Row(children: [
+                    SizedBox(width: 92, child: Text(who.toUpperCase(), style: const TextStyle(fontSize: 12))),
+                    Expanded(
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        value: VoiceBox.I.voiceFor(who),
+                        items: [
+                          for (final e in VoiceBox.geminiVoices.entries) DropdownMenuItem(value: e.key, child: Text(e.key + ' (' + e.value + ')', style: const TextStyle(fontSize: 13))),
+                        ],
+                        onChanged: (v) async {
+                          if (v == null) return;
+                          await VoiceBox.I.setVoice(who, v);
+                          setSheet(() {});
+                        },
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.play_arrow, size: 20),
+                      onPressed: () => speak('Hello, I am ' + who + '. This is my voice.', who: who),
+                    ),
+                  ]),
+                TextButton(
+                  onPressed: () async {
+                    await VoiceBox.I.resetVoices();
+                    setSheet(() {});
+                  },
+                  child: const Text('Reset agent voices'),
+                ),
+                const Divider(),
               ],
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -2215,7 +2246,7 @@ class _ChatPageState extends State<ChatPage> {
                 icon: const Icon(Icons.copy, size: 18),
                 onPressed: () => Clipboard.setData(ClipboardData(text: m.text)),
               ),
-              IconButton(icon: const Icon(Icons.volume_up, size: 18), onPressed: () => speak(m.text)),
+              IconButton(icon: const Icon(Icons.volume_up, size: 18), onPressed: () => speak(m.text, who: VoiceBox.whoFrom(m.via))),
               IconButton(
                 icon: const Icon(Icons.compress, size: 18),
                 tooltip: 'Shorten',

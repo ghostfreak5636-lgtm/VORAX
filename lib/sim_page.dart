@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'voice.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
@@ -315,6 +316,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   void dispose() {
     anim.dispose();
     tts.stop();
+    VoiceBox.I.stop();
     scroll.dispose();
     tc.dispose();
     super.dispose();
@@ -669,27 +671,22 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
     return msgs.join('\n');
   }
 
-  Future<void> _speak(String t, {double pitch = 1.0}) async {
+  // who: 'narrator' for the story, or 'cast:<name>' so each character always has the same voice.
+  Future<void> _speak(String t, {double pitch = 1.0, String who = 'narrator'}) async {
     final clean = t.replaceAll(RegExp(r'[*#_`>\[\]|]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     if (clean.isEmpty) return;
     try {
-      await tts.stop();
-      await tts.setPitch(pitch);
-      await tts.setSpeechRate(0.48);
-      tts.setCompletionHandler(() {
-        if (mounted) setState(() => talking = false);
-      });
       if (mounted) setState(() => talking = true);
-      await tts.speak(clean.length > 3500 ? clean.substring(0, 3500) : clean);
-    } catch (_) {
-      if (mounted) setState(() => talking = false);
-    }
+      await VoiceBox.I.speak(clean, who: who);
+    } catch (_) {}
+    if (mounted) setState(() => talking = false);
   }
 
   Future<void> _setReader(bool v) async {
     setState(() => reader = v);
     if (!v) {
       await tts.stop();
+      await VoiceBox.I.stop();
       if (mounted) setState(() => talking = false);
     }
     try {
@@ -1017,7 +1014,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
                           Row(children: [
                             Expanded(child: Text(m['title'] ?? '', style: TextStyle(fontWeight: FontWeight.bold, color: k == 'phase' ? Colors.lightGreenAccent : Colors.lightBlueAccent))),
                             InkWell(
-                              onTap: () => _speak(m['text'] ?? '', pitch: k == 'act' ? 0.8 + ((m['title'] ?? 'A').codeUnitAt(0) % 5) * 0.1 : 1.0),
+                              onTap: () => _speak(m['text'] ?? '', who: k == 'act' ? 'cast:' + (m['title'] ?? 'A').toString() : 'narrator'),
                               child: const Padding(padding: EdgeInsets.all(4), child: Icon(Icons.volume_up, size: 20, color: Colors.white54)),
                             ),
                           ]),
@@ -1058,6 +1055,7 @@ class _SimPageState extends State<SimPage> with SingleTickerProviderStateMixin {
   Future<void> _narrate() async {
     if (talking) {
       await tts.stop();
+      await VoiceBox.I.stop();
       setState(() => talking = false);
       return;
     }

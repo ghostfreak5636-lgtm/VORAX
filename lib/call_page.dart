@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'voice.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -511,9 +512,13 @@ class _CallPageState extends State<CallPage> {
       status = 'Speaking… tap Interrupt to cut in';
     });
     while (_q.isNotEmpty && !_hangup && !_interrupted) {
-      final s = _q.removeAt(0);
+      var s = _q.removeAt(0);
+      // join short sentences so the online voice makes fewer requests and the call sounds smoother
+      while (_q.isNotEmpty && s.length < 160) {
+        s = s + ' ' + _q.removeAt(0);
+      }
       try {
-        await tts.speak(s).timeout(Duration(seconds: 8 + s.length ~/ 6));
+        await VoiceBox.I.speak(s, who: VoiceBox.whoFrom(cloudModel + ' ' + modelId), fast: true);
       } catch (_) {}
     }
     _speaking = false;
@@ -525,6 +530,7 @@ class _CallPageState extends State<CallPage> {
     _q.clear();
     try {
       await tts.stop();
+      await VoiceBox.I.stop();
     } catch (_) {}
     _client?.close();
   }
@@ -570,6 +576,7 @@ class _CallPageState extends State<CallPage> {
     NativeBridge.invoke('keepAwake', {'on': false});
     try {
       await tts.stop();
+      await VoiceBox.I.stop();
     } catch (_) {}
     if (pop && mounted) Navigator.pop(context);
   }

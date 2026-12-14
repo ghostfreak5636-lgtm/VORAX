@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'memory_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
+import 'voice.dart';
 
 // The Playground: your AIs in one group chat. They talk, plan and write files together, and you can watch, join in, or
 // let them run. Everything goes through the Vision gateway on this phone, so it uses the AIs and keys you already linked.
@@ -73,7 +74,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   final Map<String, String> files = {};
   String mode = 'chat';
   int nextTask = 1;
-  bool busy = false, auto = false, _stop = false;
+  bool busy = false, auto = false, _stop = false, voice = false;
   Gateway? gw;
   final input = TextEditingController();
   final scroll = ScrollController();
@@ -87,6 +88,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   @override
   void dispose() {
     _stop = true;
+    VoiceBox.I.stop();
     input.dispose();
     scroll.dispose();
     super.dispose();
@@ -118,6 +120,8 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
 
   void _add(String who, String text, [String kind = 'chat']) {
     msgs.add({'who': who, 'text': text, 'kind': kind});
+    // read the AIs' lines aloud, each with its own voice, one after the other
+    if (voice && kind == 'chat' && who.isNotEmpty && who != 'BOSS' && who != 'HYDRA') VoiceBox.I.enqueue(text, who.toLowerCase());
     if (mounted) setState(() {});
     Future.delayed(const Duration(milliseconds: 80), () {
       if (scroll.hasClients) scroll.animateTo(scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
@@ -375,6 +379,14 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         appBar: AppBar(
           title: Text(mode == 'hydra' ? 'Playground · HYDRA' : mode == 'work' ? 'Playground · Work' : 'Playground'),
           actions: [
+            IconButton(
+              icon: Icon(voice ? Icons.volume_up : Icons.volume_off),
+              tooltip: voice ? 'Voices on' : 'Voices off',
+              onPressed: () {
+                setState(() => voice = !voice);
+                if (!voice) VoiceBox.I.stop();
+              },
+            ),
             PopupMenuButton<String>(
               icon: const Icon(Icons.tune),
               onSelected: (v) {
