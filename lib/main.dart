@@ -31,7 +31,7 @@ import 'upgrade_page.dart';
 
 void main() => runApp(const App());
 
-// ---------------------------------------------------------------- phone control (through OMNILINK + Brahma)
+// ---------------------------------------------------------------- phone control (Vision's own hands, through OMNILINK)
 const phoneSafe = {
   'get_device_info',
   'get_battery',
@@ -43,10 +43,11 @@ const phoneSafe = {
   'volume_set',
 };
 
-const phoneNote = '\n\nYou can control the user\'s phone through the Brahma app. To act, put a fenced block in your reply exactly like this:\n'
+const phoneNote = '\n\nYou can control the user\'s phone from inside this app. To act, put a fenced block in your reply exactly like this:\n'
     '```phone\n{"action":"flashlight_on","parameters":{}}\n```\n'
     'Actions: get_battery, get_device_info, flashlight_on, flashlight_off, launch_app {"package":"com.whatsapp"}, open_url {"url":"https://..."}, '
-    'volume_get, volume_set {"value":50}, file_list {"path":"downloads"}, ui_dump, ui_tap {"x":0,"y":0}, ui_type {"text":"..."}. '
+    'volume_get, volume_set {"value":50}, file_list {"path":"downloads"}, ui_dump (reads the screen), ui_tap {"x":0,"y":0}, ui_click {"text":"Send"}, ui_type {"text":"..."}, ui_swipe {"x1":500,"y1":1500,"x2":500,"y2":500}, ui_back, ui_home. '
+    'Before you tap or type, read the screen with ui_dump. Never send, pay, delete or buy anything unless the user has just said yes to that exact step. '
     'Use at most two actions per reply, then wait for the [phone results] message and answer briefly. Act only when the user asks for something on the phone.';
 
 final phoneRx = RegExp(r'```phone\s*([\s\S]*?)```');
@@ -1668,7 +1669,7 @@ class _ChatPageState extends State<ChatPage> {
     return ok ?? false;
   }
 
-  // If the AI asked for phone actions, run them through OMNILINK + Brahma and tell the AI what happened.
+  // If the AI asked for phone actions, run them through OMNILINK and tell the AI what happened.
   Future<void> _afterReply(Msg reply, bool manual) async {
     if (manual) phoneDepth = 0;
     if (!phoneTools) return;
@@ -1869,13 +1870,26 @@ class _ChatPageState extends State<ChatPage> {
           content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
             SwitchListTile(
               title: const Text('Phone control'),
-              subtitle: const Text('The AI can act on your phone through OMNILINK and Brahma'),
+              subtitle: const Text('The AI can act on your phone, tap Phone control setup below to switch on screen control'),
               value: phoneTools,
               onChanged: (v) async {
                 final p = await SharedPreferences.getInstance();
                 await p.setBool('phoneTools', v);
                 setState(() => phoneTools = v);
                 setD(() {});
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.accessibility_new),
+              title: const Text('Phone control setup'),
+              subtitle: const Text('Opens Android Accessibility settings. Find "Vision phone control" and switch it on. If Android says "restricted setting", open Vision in App info, tap the three dots, then "Allow restricted settings".'),
+              onTap: () async {
+                final o = omniFrom(providers);
+                if (o == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link OMNILINK first (Providers).')));
+                  return;
+                }
+                await runPhone(o, {'action': 'open_accessibility_settings'});
               },
             ),
             SwitchListTile(
@@ -1923,7 +1937,7 @@ class _ChatPageState extends State<ChatPage> {
             ListTile(
               leading: const Icon(Icons.dashboard),
               title: const Text('OMNILINK dashboard'),
-              subtitle: const Text('API keys, linked AIs, Brahma'),
+              subtitle: const Text('API keys, linked AIs'),
               onTap: () => _native('openDashboard'),
             ),
             ListTile(
