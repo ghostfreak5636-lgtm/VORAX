@@ -41,12 +41,19 @@ const phoneSafe = {
   'open_url',
   'volume_get',
   'volume_set',
+  'wifi_state',
 };
+
+// These read private things, so they always ask, even in autopilot.
+const phoneAsk = {'clipboard_get', 'clipboard_set', 'notifications', 'file_read'};
+
+final riskyRx = RegExp(r'\b(pay|send|buy|purchase|order|confirm|delete|remove|transfer|withdraw|uninstall|sign out|log out|checkout|subscribe|donate|post|submit)\b', caseSensitive: false);
+List<dynamic> lastDumpItems = [];
 
 const phoneNote = '\n\nYou can control the user\'s phone from inside this app. To act, put a fenced block in your reply exactly like this:\n'
     '```phone\n{"action":"flashlight_on","parameters":{}}\n```\n'
     'Actions: get_battery, get_device_info, flashlight_on, flashlight_off, launch_app {"package":"com.whatsapp"}, open_url {"url":"https://..."}, '
-    'volume_get, volume_set {"value":50}, file_list {"path":"downloads"}, ui_dump (reads the screen), ui_tap {"x":0,"y":0}, ui_click {"text":"Send"}, ui_type {"text":"..."}, ui_swipe {"x1":500,"y1":1500,"x2":500,"y2":500}, ui_back, ui_home. '
+    'volume_get, volume_set {"value":50}, file_list {"path":"downloads"}, ui_dump (reads the screen), ui_tap {"x":0,"y":0}, ui_click {"text":"Send"}, ui_type {"text":"..."}, ui_swipe {"x1":500,"y1":1500,"x2":500,"y2":500}, ui_back, ui_home, wifi_state, clipboard_get (only works while Vision is open on screen), clipboard_set {"text":"..."}, notifications (the recent ones), file_read {"path":"downloads/notes.txt"}. '
     'Before you tap or type, read the screen with ui_dump. Never send, pay, delete or buy anything unless the user has just said yes to that exact step. '
     'Use at most two actions per reply, then wait for the [phone results] message and answer briefly. Act only when the user asks for something on the phone.';
 
@@ -64,6 +71,45 @@ Omni? omniFrom(List<Provider> ps) {
     }
   }
   return null;
+}
+
+const autoNote = '\n\nAUTOPILOT is ON for this task. Work step by step toward the goal. Put up to 4 phone actions in your reply, each in its own ```phone block, then wait: after every step you get the new screen. '
+    'Read the screen first. Use ui_click with the words on a button when you can, otherwise ui_tap with the x,y from the screen list. When the goal is finished, or you cannot continue, answer in plain words with no phone block. '
+    'If you need a password, a payment, sending money or a message, deleting, or anything the user did not clearly ask for, stop and ask in plain words.';
+
+// ---------------------------------------------------------------- the Windows laptop (through windows_helper.py)
+const computerNote = '\n\nYou can use the user\'s Windows laptop. Every action waits for the user to approve it on their phone, so use few and wait for the result. Put one fenced block in your reply:\n'
+    '```computer\n{"type":"screenshot"}\n```\n'
+    'Types: screenshot (you then receive the picture), click {"x":0,"y":0,"double":false,"button":"left"} (x,y are pixels in the screenshot picture), type {"text":"..."}, key {"keys":["ctrl","s"]}, '
+    'open {"target":"notepad"} (notepad, calculator, paint, explorer, task manager, chrome, edge, obs, or an https link), run {"command":"hostname"} (hostname, whoami, ipconfig, tasklist, systeminfo). '
+    'One action per reply. Never type passwords. Do only what the user asked.';
+
+final computerRx = RegExp(r'```computer\s*([\s\S]*?)```');
+double compScale = 1.0;
+
+Future<Map<String, dynamic>> runComputer(String url, String key, Map<String, dynamic> action) async {
+  final h = {'Content-Type': 'application/json', 'X-Helper-Key': key};
+  final base = url.trim().replaceAll(RegExp(r'/+$'), '');
+  try {
+    final r = await http.post(Uri.parse('$base/request'), headers: h, body: jsonEncode({'agent': 'vision', 'action': action})).timeout(const Duration(seconds: 15));
+    if (r.statusCode != 200) return {'error': 'the laptop helper said ${r.statusCode}: ${r.body}'};
+    final id = jsonDecode(r.body)['id'];
+    final end = DateTime.now().add(const Duration(seconds: 130));
+    while (DateTime.now().isBefore(end)) {
+      await Future.delayed(const Duration(seconds: 2));
+      final g = await http.get(Uri.parse('$base/result/$id'), headers: h).timeout(const Duration(seconds: 15));
+      if (g.statusCode != 200) continue;
+      final j = jsonDecode(g.body);
+      final st = (j['status'] ?? '').toString();
+      if (st == 'done') return Map<String, dynamic>.from((j['result'] ?? {}) as Map);
+      if (st == 'error') return {'error': ((j['result'] ?? {})['error'] ?? 'failed').toString()};
+      if (st == 'denied') return {'error': 'the user denied it'};
+      if (st == 'expired') return {'error': 'the user did not approve in time'};
+    }
+    return {'error': 'timed out waiting for approval'};
+  } catch (e) {
+    return {'error': 'could not reach the laptop helper: $e'};
+  }
 }
 
 List<Map<String, dynamic>> parsePhoneCalls(String t) {
@@ -86,6 +132,21 @@ Future<String> runPhone(Omni o, Map<String, dynamic> call) async {
           body: jsonEncode({'action': call['action'], 'parameters': call['parameters'] ?? {}}),
         )
         .timeout(const Duration(seconds: 35));
+    if (call['action'] == 'ui_dump') {
+      try {
+        final j = jsonDecode(r.body);
+        if (j['success'] == true) {
+          lastDumpItems = (j['data']['items'] ?? []) as List;
+          final b = StringBuffer('app: ${j['data']['app']}\n');
+          for (final e in lastDumpItems) {
+            final t = (e['text'] ?? e['desc'] ?? e['id'] ?? '').toString().replaceAll('\n', ' ');
+            b.write('${t.length > 60 ? t.substring(0, 60) : t}${e['click'] == true ? ' [click]' : ''}${e['edit'] == true ? ' [edit]' : ''} @${e['x']},${e['y']}\n');
+            if (b.length > 3500) break;
+          }
+          return b.toString();
+        }
+      } catch (_) {}
+    }
     return r.body.length > 1200 ? r.body.substring(0, 1200) : r.body;
   } catch (e) {
     return '{"success":false,"error":"$e"}';
@@ -685,7 +746,10 @@ class _ChatPageState extends State<ChatPage> {
   String prevText = '';
   bool follow = true, showDown = false, animating = false;
   bool phoneTools = false, bubbleOn = false, fileTools = false, agentTools = true, webTools = true;
-  int phoneDepth = 0, fileDepth = 0, agentDepth = 0, toolDepth = 0;
+  int phoneDepth = 0, fileDepth = 0, agentDepth = 0, toolDepth = 0, compDepth = 0;
+  bool autoMode = false;
+  String helperUrl = '', helperKey = '';
+  List<String> _nextImgs = [];
   http.Client? client;
 
   List<Provider> providers = [];
@@ -815,6 +879,8 @@ class _ChatPageState extends State<ChatPage> {
       maxTokens = p.getInt('maxTokens') ?? 0;
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
+      helperUrl = p.getString('helperUrl') ?? '';
+      helperKey = p.getString('helperKey') ?? '';
       fileTools = p.getBool('fileTools') ?? false;
       agentTools = p.getBool('agentTools') ?? true;
       webTools = p.getBool('webTools') ?? true;
@@ -1457,6 +1523,25 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _sendCore(String t, bool manual, [String label = '']) async {
     if (busy || (t.isEmpty && (!manual || (pendingImages.isEmpty && pendingFile.isEmpty && pastes.isEmpty)))) return;
+    if (manual) {
+      autoMode = false;
+      compDepth = 0;
+      if (RegExp(r'^\s*autopilot\b', caseSensitive: false).hasMatch(t) && phoneTools && omniFrom(providers) != null) {
+        final go = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Start autopilot?'),
+            content: const Text('The AI will read your screen and tap, swipe and type by itself, up to 20 steps. It asks you first before anything risky. Tap the stop button to end it.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Start')),
+            ],
+          ),
+        );
+        if (go != true) return;
+        autoMode = true;
+      }
+    }
     var text = t;
     var shown = '';
     const chunkLimit = 12000; // chars; keeps a single pasted/attached file from blowing a model's request-size limit
@@ -1479,7 +1564,8 @@ class _ChatPageState extends State<ChatPage> {
       final head = shown.isEmpty ? t : shown;
       shown = head + '\n\n' + labels.join('\n');
     }
-    final um = Msg('user', text, manual ? List.of(pendingImages) : <String>[]);
+    final um = Msg('user', text, manual ? List.of(pendingImages) : List.of(_nextImgs));
+    if (!manual) _nextImgs = [];
     um.shown = label.isNotEmpty ? label : shown;
     msgs.add(um);
     final reply = Msg('assistant', '');
@@ -1563,7 +1649,7 @@ class _ChatPageState extends State<ChatPage> {
           'stream': true,
           'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
           'messages': [
-            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + memoryNote},
+            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + memoryNote},
             ..._buildMessages(p, hist, um),
           ],
         });
@@ -1646,6 +1732,7 @@ class _ChatPageState extends State<ChatPage> {
     _save();
     if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text, who: VoiceBox.whoFrom(reply.via));
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
+    if (!reply.text.startsWith('Error')) _afterComputer(reply, manual);
     if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
     if (!reply.text.startsWith('Error')) _afterAgents(reply, manual);
     if (!reply.text.startsWith('Error')) _afterTools(reply, manual);
@@ -1675,22 +1762,100 @@ class _ChatPageState extends State<ChatPage> {
     if (!phoneTools) return;
     final calls = parsePhoneCalls(reply.text);
     final o = omniFrom(providers);
-    if (calls.isEmpty || o == null) return;
+    if (calls.isEmpty || o == null) {
+      autoMode = false;
+      return;
+    }
+    final maxCalls = autoMode ? 4 : 2;
     final lines = <String>[];
-    for (final c in calls.take(2)) {
+    for (final c in calls.take(maxCalls)) {
+      if (stopped) {
+        autoMode = false;
+        return;
+      }
       final a = c['action'] as String;
-      if (!phoneSafe.contains(a) && !await _confirmPhone(a, c['parameters'])) {
+      final ask = !phoneSafe.contains(a) && (!autoMode || phoneAsk.contains(a) || _risky(c));
+      if (ask && !await _confirmPhone(a, c['parameters'])) {
         lines.add('$a: the user declined');
         continue;
       }
       lines.add('$a: ${await runPhone(o, c)}');
     }
-    if (mounted) setState(() => reply.text = '📱 ${calls.take(2).map((c) => c['action']).join(', ')}');
+    if (mounted) setState(() => reply.text = '📱 ${calls.take(maxCalls).map((c) => c['action']).join(', ')}');
     _save();
-    phoneDepth++;
-    if (phoneDepth <= 3 && mounted) {
-      await _sendCore('[phone results]\n${lines.join('\n')}', false, '📱 phone result');
+    if (autoMode && calls.take(maxCalls).last['action'] != 'ui_dump') {
+      await Future.delayed(const Duration(milliseconds: 1300));
+      final scr = await runPhone(o, {'action': 'ui_dump', 'parameters': {'max': 70}});
+      lines.add('screen now:\n$scr');
     }
+    phoneDepth++;
+    final cap = autoMode ? 20 : 3;
+    if (phoneDepth <= cap && mounted && !stopped) {
+      await _sendCore('[phone results]\n${lines.join('\n')}', false, '📱 phone result');
+    } else if (autoMode) {
+      autoMode = false;
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Autopilot stopped after 20 steps.')));
+    }
+  }
+
+  // In autopilot: would this tap or click hit something that pays, sends, deletes or posts?
+  bool _risky(Map<String, dynamic> c) {
+    final a = (c['action'] ?? '').toString();
+    final p = (c['parameters'] is Map) ? Map<String, dynamic>.from(c['parameters'] as Map) : <String, dynamic>{};
+    if (a == 'ui_click') return riskyRx.hasMatch((p['text'] ?? '').toString());
+    if (a == 'ui_tap') {
+      final x = (p['x'] is num) ? (p['x'] as num).toDouble() : -9999.0;
+      final y = (p['y'] is num) ? (p['y'] as num).toDouble() : -9999.0;
+      for (final e in lastDumpItems) {
+        final ex = (e['x'] is num) ? (e['x'] as num).toDouble() : -1.0;
+        final ey = (e['y'] is num) ? (e['y'] as num).toDouble() : -1.0;
+        if ((ex - x).abs() < 90 && (ey - y).abs() < 90 && riskyRx.hasMatch('${e['text'] ?? ''} ${e['desc'] ?? ''}')) return true;
+      }
+    }
+    return false;
+  }
+
+  // If the AI asked to use the Windows laptop: the helper asks the user on the phone, runs it, and the answer goes back to the AI.
+  Future<void> _afterComputer(Msg reply, bool manual) async {
+    if (manual) compDepth = 0;
+    if (helperUrl.isEmpty || helperKey.isEmpty || compDepth >= 6) return;
+    final mm = computerRx.firstMatch(reply.text);
+    if (mm == null) return;
+    Map<String, dynamic> act;
+    try {
+      final j = jsonDecode(mm.group(1)!.trim());
+      if (j is! Map) return;
+      act = Map<String, dynamic>.from(j);
+    } catch (_) {
+      return;
+    }
+    final type = (act['type'] ?? '').toString();
+    if (type == 'click') {
+      try {
+        act['x'] = ((act['x'] as num) * compScale).round();
+        act['y'] = ((act['y'] as num) * compScale).round();
+      } catch (_) {}
+    }
+    final short = jsonEncode(act);
+    if (mounted) setState(() => reply.text = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK on the laptop page…');
+    final r = await runComputer(helperUrl, helperKey, act);
+    compDepth++;
+    String text;
+    if (r['error'] != null) {
+      text = 'error: ${r['error']}';
+    } else if (type == 'screenshot' && r['image_png_b64'] is String) {
+      final sw = (r['screen_width'] is num) ? (r['screen_width'] as num).toDouble() : 0.0;
+      final iw = (r['image_width'] is num) ? (r['image_width'] as num).toDouble() : 0.0;
+      compScale = (iw > 0 && sw > 0) ? sw / iw : 1.0;
+      _nextImgs = ['data:image/png;base64,${r['image_png_b64']}'];
+      text = 'screenshot taken, the picture is ${r['image_width']}x${r['image_height']} pixels';
+    } else {
+      final s = jsonEncode(r);
+      text = s.length > 1500 ? s.substring(0, 1500) : s;
+    }
+    if (mounted) setState(() => reply.text = '💻 ${type.isEmpty ? 'computer' : type}: ${r['error'] != null ? 'failed' : 'done'}');
+    _save();
+    if (mounted && !stopped) await _sendCore('[computer result]\n$text', false, '💻 computer result');
   }
 
   // If Vision asked his team (list / recall / ask), do it through OMNILINK and give him the answers.
@@ -1890,6 +2055,52 @@ class _ChatPageState extends State<ChatPage> {
                   return;
                 }
                 await runPhone(o, {'action': 'open_accessibility_settings'});
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.notifications_active),
+              title: const Text('Notification access setup'),
+              subtitle: const Text('Lets the AI read your recent notifications when you ask. Find "Vision notifications" and switch it on.'),
+              onTap: () async {
+                final o = omniFrom(providers);
+                if (o == null) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link OMNILINK first (Providers).')));
+                  return;
+                }
+                await runPhone(o, {'action': 'open_notification_settings'});
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.laptop),
+              title: const Text('Laptop link'),
+              subtitle: Text(helperUrl.isEmpty ? 'Not set. Run windows_helper.py on the laptop, then enter its address and key.' : helperUrl),
+              onTap: () async {
+                final u = TextEditingController(text: helperUrl);
+                final k = TextEditingController(text: helperKey);
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (c) => AlertDialog(
+                    title: const Text('Laptop link'),
+                    content: Column(mainAxisSize: MainAxisSize.min, children: [
+                      TextField(controller: u, decoration: const InputDecoration(labelText: 'Address, like http://192.168.1.20:8799')),
+                      TextField(controller: k, obscureText: true, decoration: const InputDecoration(labelText: 'Helper key (from helper_key.txt)')),
+                    ]),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                      FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  final p = await SharedPreferences.getInstance();
+                  await p.setString('helperUrl', u.text.trim());
+                  await p.setString('helperKey', k.text.trim());
+                  setState(() {
+                    helperUrl = u.text.trim();
+                    helperKey = k.text.trim();
+                  });
+                  setD(() {});
+                }
               },
             ),
             SwitchListTile(
