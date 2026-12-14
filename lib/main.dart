@@ -1351,7 +1351,9 @@ class _ChatPageState extends State<ChatPage> {
       phoneLocale: ttsVoiceLocale,
     );
     await VoiceBox.I.speak(clean, who: who);
-    if (mounted && ttsOnline && VoiceBox.I.lastUsedPhone && VoiceBox.I.lastError.isNotEmpty) {
+    if (mounted && ttsOnline && !VoiceBox.I.hasGeminiKey) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No Gemini key in Providers, so the phone voice is used. Add a Gemini provider for the natural agent voices.')));
+    } else if (mounted && ttsOnline && VoiceBox.I.lastUsedPhone && VoiceBox.I.lastError.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Online voice failed, used the phone voice. ${VoiceBox.I.lastError}')));
     }
   }
@@ -1379,7 +1381,7 @@ class _ChatPageState extends State<ChatPage> {
     while (trimmed.length > 1 && trimmed.first.role != 'user') {
       trimmed = trimmed.sublist(1);
     }
-    final canVision = p.visionCapable || _looksVisionCapable(p.name, p.model);
+    final canVision = p.isSmart || p.visionCapable || _looksVisionCapable(p.name, p.model);
     return [
       for (final m in trimmed) _toApi(m, keepImages: canVision && identical(m, currentUser)),
     ];
@@ -1515,8 +1517,8 @@ class _ChatPageState extends State<ChatPage> {
     if (readyNow.isNotEmpty) candidates = readyNow; // if all are cooling down, try them anyway instead of giving up
     if (hasImages) {
       candidates.sort((a, b) {
-        final av = a.visionCapable || _looksVisionCapable(a.name, a.model);
-        final bv = b.visionCapable || _looksVisionCapable(b.name, b.model);
+        final av = a.isSmart || a.visionCapable || _looksVisionCapable(a.name, a.model);
+        final bv = b.isSmart || b.visionCapable || _looksVisionCapable(b.name, b.model);
         return (bv ? 1 : 0) - (av ? 1 : 0);
       });
     }

@@ -288,8 +288,6 @@ class VoiceBox {
   }
 
   // ---------------------------------------------------------------- phone voice (backup)
-  List<Map<String, String>>? _voices;
-
   Future<void> _phoneSetup(String who) async {
     if (!_ttsReady) {
       try {
@@ -318,29 +316,7 @@ class VoiceBox {
         await _tts.setVoice({'name': phoneVoiceName, 'locale': phoneVoiceLocale});
         return;
       }
-      if (_voices == null) {
-        final list = <Map<String, String>>[];
-        try {
-          final vs = await _tts.getVoices;
-          for (final v in (vs as List)) {
-            final m = Map<String, dynamic>.from(v as Map);
-            final n = (m['name'] ?? '').toString();
-            final l = (m['locale'] ?? '').toString();
-            if (l.toLowerCase().startsWith('en') && !n.contains('network')) list.add({'name': n, 'locale': l});
-          }
-        } catch (_) {}
-        list.sort((a, b) => a['name']!.compareTo(b['name']!));
-        _voices = list;
-      }
-      final vl = _voices!;
-      if (vl.isNotEmpty) {
-        var h = 0;
-        for (final c in who.codeUnits) {
-          h = (h * 31 + c) & 0x7fffffff;
-        }
-        final pick = who == 'vision' ? vl[0] : vl[h % vl.length];
-        await _tts.setVoice(pick);
-      }
+      // No voice switching here: a voice that is not installed on the phone would stay silent. Pitch and speed make the agents differ.
     } catch (_) {}
   }
 
