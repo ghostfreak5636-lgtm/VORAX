@@ -78,6 +78,26 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n    <application#' $M
           sed -i 's#<application#<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n    <application#' $M
           sed -i 's#</application>#<activity android:name="app.omnilink.DashboardActivity" android:exported="false" android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/><service android:name="app.omnilink.GatewayService" android:exported="false" android:stopWithTask="false"/><receiver android:name="app.omnilink.BootReceiver" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter></receiver>\n    </application>#' $M
+          # Vision's own phone hands (screen control through Android Accessibility, switched on by the person)
+          mkdir -p $A/res/xml $A/res/values
+          cat > $A/res/xml/hands_config.xml <<'EOF3'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"
+              android:notificationTimeout="100"
+              android:description="@string/hands_desc" />
+          EOF3
+          cat > $A/res/values/hands_strings.xml <<'EOF4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="hands_desc">Lets Vision read the screen and tap or type when you ask it to in the chat. It never reads password fields.</string>
+          </resources>
+          EOF4
+          sed -i 's#</application>#<service android:name="app.omnilink.HandsService" android:exported="true" android:label="Vision phone control" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"><intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter><meta-data android:name="android.accessibilityservice" android:resource="@xml/hands_config"/></service>\n    </application>#' $M
           cat $M
 
       - name: Add the on-device AI library (LiteRT-LM)
