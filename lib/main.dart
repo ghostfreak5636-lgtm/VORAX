@@ -2100,6 +2100,17 @@ class _ChatPageState extends State<ChatPage> {
                     helperKey = k.text.trim();
                   });
                   setD(() {});
+                  String msg;
+                  try {
+                    final base = helperUrl.replaceAll(RegExp(r'/+$'), '');
+                    final r = await http.get(Uri.parse('$base/ping'), headers: {'X-Helper-Key': helperKey}).timeout(const Duration(seconds: 6));
+                    msg = r.statusCode == 200
+                        ? 'Laptop answered. The link works.'
+                        : (r.statusCode == 401 ? 'The laptop answered, but the key is wrong.' : 'The laptop answered with error ${r.statusCode}.');
+                  } catch (e) {
+                    msg = 'No answer from the laptop. Check: helper window open, phone on the same Wi-Fi, firewall set to Private networks, address typed exactly as the helper printed it.';
+                  }
+                  if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 8)));
                 }
               },
             ),
