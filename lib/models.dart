@@ -51,6 +51,7 @@ class Msg {
   bool cut = false;
   String shown = '';
   String via = ''; // which provider answered, shown under the reply
+  String think = ''; // what the AI thought before answering (when it shares it)
 
   Msg(this.role, this.text, [List<String>? images, this.imgCount = 0]) : images = images ?? [];
 
@@ -63,6 +64,7 @@ class Msg {
         'imgCount': imageTotal,
         'shown': shown,
         'via': via,
+        'think': think,
       };
 
   factory Msg.fromJson(Map<String, dynamic> m) {
@@ -75,6 +77,7 @@ class Msg {
     );
     x.shown = (m['shown'] ?? '').toString();
     x.via = (m['via'] ?? '').toString();
+    x.think = (m['think'] ?? '').toString();
     return x;
   }
 }

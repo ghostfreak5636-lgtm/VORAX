@@ -239,12 +239,12 @@ class VoiceBox {
     if (clean.isEmpty) return;
     lastError = '';
     lastUsedPhone = false;
-    final chunks = _split(clean.length > 6000 ? clean.substring(0, 6000) : clean, 800);
+    final chunks = _split(clean.length > 20000 ? clean.substring(0, 20000) : clean, 800);
     final useOnline = online && hasGeminiKey;
     if (!useOnline) {
       lastUsedPhone = true;
       lastVia = 'phone';
-      await _phone(clean.length > 3500 ? clean.substring(0, 3500) : clean, who, my);
+      await _phone(clean.length > 20000 ? clean.substring(0, 20000) : clean, who, my);
       return;
     }
     final voice = voiceFor(who);
@@ -288,13 +288,23 @@ class VoiceBox {
     });
     try {
       await _player.play(BytesSource(bytes));
-      final secs = bytes.length ~/ 48000 + 6;
-      await done.future.timeout(Duration(seconds: secs), onTimeout: () {});
+      await done.future.timeout(Duration(seconds: _secsFor(bytes)), onTimeout: () {});
     } catch (e) {
       lastError = 'Could not play the audio: $e';
     } finally {
       await sub.cancel();
     }
+  }
+
+  // How long a WAV clip lasts, read from its own header (so slower or different formats are not cut off early), plus some spare time.
+  int _secsFor(Uint8List b) {
+    try {
+      if (b.length > 44 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46) {
+        final byteRate = ByteData.sublistView(b).getUint32(28, Endian.little);
+        if (byteRate > 4000) return (b.length / byteRate * 1.3).ceil() + 10;
+      }
+    } catch (_) {}
+    return (b.length / 24000).ceil() + 15; // unknown format: assume it could be slow
   }
 
   // ---------------------------------------------------------------- phone voice (backup)
@@ -335,7 +345,11 @@ class VoiceBox {
     try {
       await _phoneSetup(who);
       if (my != _gen) return;
-      await _tts.speak(text).timeout(Duration(seconds: 10 + text.length ~/ 8), onTimeout: () => 0);
+      // Android's speech engine refuses very long text, so a long reply is read in pieces, one after the other.
+      for (final piece in _split(text, 1500)) {
+        if (my != _gen) return;
+        await _tts.speak(piece).timeout(Duration(seconds: 20 + piece.length ~/ 4), onTimeout: () => 0);
+      }
     } catch (_) {}
   }
 

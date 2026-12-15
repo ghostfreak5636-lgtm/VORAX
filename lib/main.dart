@@ -74,6 +74,15 @@ Omni? omniFrom(List<Provider> ps) {
   return null;
 }
 
+const thinkNote = '\n\nBefore you answer, think it through inside <think></think> tags (plan it, check facts and numbers, weigh options), then write only the final answer after the closing tag.';
+
+// ---------------------------------------------------------------- the Playground, from the normal chat
+const playNote = '\n\nYou can also reach the Playground, the group chat where the user\'s AIs talk (JARVIS, FRIDAY, VODYANITSA, MARINER, ULTRON, EDITH, CLIPBOT, AMV, ONAIR). Put a fenced block in your reply:\n'
+    '```playground\n{"action":"who"}\n```\n'
+    'Actions: who (the AIs and what each does), read (the latest messages there), say {"to":"FRIDAY","text":"..."} (post a message; with "to" that AI answers you straight away, without "to" it is only posted). '
+    'Use it only when the user asks you to check the playground or talk to those AIs.';
+final playRx = RegExp(r'```playground\s*([\s\S]*?)```');
+
 const autoNote = '\n\nAUTOPILOT is ON for this task. Work step by step toward the goal. Put up to 4 phone actions in your reply, each in its own ```phone block, then wait: after every step you get the new screen. '
     'Read the screen first. Use ui_click with the words on a button when you can, otherwise ui_tap with the x,y from the screen list. When the goal is finished, or you cannot continue, answer in plain words with no phone block. '
     'If you need a password, a payment, sending money or a message, deleting, or anything the user did not clearly ask for, stop and ask in plain words.';
@@ -576,7 +585,6 @@ const presets = <String, List<String>>{
   'NVIDIA (free, MiniMax)': ['https://integrate.api.nvidia.com/v1', 'minimaxai/minimax-m3.1-flash'],
   'Mistral': ['https://api.mistral.ai/v1', 'mistral-small-latest'],
   'Groq (free)': ['https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile'],
-  'On-device (built in)': ['http://127.0.0.1:8787/v1', 'local'],
   'Ollama (Termux)': ['http://127.0.0.1:11434/v1', 'llama3.2'],
   'LM Studio / PC': ['http://192.168.0.2:1234/v1', 'local-model'],
 };
@@ -752,7 +760,8 @@ class _ChatPageState extends State<ChatPage> {
   bool follow = true, showDown = false, animating = false;
   bool phoneTools = false, bubbleOn = false, fileTools = false, agentTools = true, webTools = true;
   int phoneDepth = 0, fileDepth = 0, agentDepth = 0, toolDepth = 0, compDepth = 0;
-  bool autoMode = false;
+  bool autoMode = false, thinkFirst = false;
+  int pgDepth = 0;
   String helperUrl = '', helperKey = '';
   List<String> _nextImgs = [];
   http.Client? client;
@@ -885,6 +894,7 @@ class _ChatPageState extends State<ChatPage> {
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
       helperUrl = p.getString('helperUrl') ?? '';
+      thinkFirst = p.getBool('thinkFirst') ?? false;
       Policy.I.load();
       helperKey = p.getString('helperKey') ?? '';
       fileTools = p.getBool('fileTools') ?? false;
@@ -909,13 +919,9 @@ class _ChatPageState extends State<ChatPage> {
     final smart = providers.where((x) => x.isSmart).toList();
     final p = await SharedPreferences.getInstance();
     setState(() {
-      if (existing.isEmpty) {
-        if (p.getBool('onDeviceAdded') != true) providers.add(Provider('On-device', base, onDeviceKey, 'local'));
-      } else {
-        for (final x in existing) {
-          x.key = onDeviceKey;
-        }
-      }
+      // the offline models were removed: take any old "On-device" provider out of the list
+      providers.removeWhere((x) => x.isOnDevice);
+      if (activeProvider == 'On-device') activeProvider = providers.isNotEmpty ? providers.first.name : '';
       if (smart.isEmpty) {
         if (p.getBool('smartAdded') != true) {
           providers.insert(0, Provider('Smart', base, onDeviceKey, 'auto'));
@@ -1112,14 +1118,6 @@ class _ChatPageState extends State<ChatPage> {
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 const Text('Providers', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                TextButton.icon(
-                  icon: const Icon(Icons.download_for_offline, size: 18),
-                  label: const Text('On-device models'),
-                  onPressed: () {
-                    Navigator.pop(context);
-                    openLocalModels();
-                  },
-                ),
                 IconButton(
                   icon: const Icon(Icons.add),
                   onPressed: () {
@@ -1624,6 +1622,8 @@ class _ChatPageState extends State<ChatPage> {
     }
 
     var hist = msgs.where((m) => !identical(m, reply)).toList();
+    // a long message takes the AI longer to read, so every wait grows with its size (up to 5 more minutes)
+    final bigSecs = ((um.text.length + hist.fold<int>(0, (a, x) => a + x.text.length)) / 120).round().clamp(0, 300).toInt();
     var succeeded = false;
 
     for (final p in candidates) {
@@ -1642,6 +1642,7 @@ class _ChatPageState extends State<ChatPage> {
         );
         if (ok != true) continue;
       }
+      reply.think = '';
       reply.text = ''; // a provider that broke half way must not leave its half answer in front of the next one
       reply.cut = false;
       try {
@@ -1655,11 +1656,11 @@ class _ChatPageState extends State<ChatPage> {
           'stream': true,
           'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
           'messages': [
-            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + memoryNote},
+            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + playNote + memoryNote},
             ..._buildMessages(p, hist, um),
           ],
         });
-        final res = await client!.send(req).timeout(Duration(seconds: onDev ? 240 : (p.isSmart ? 180 : 90)));
+        final res = await client!.send(req).timeout(Duration(seconds: (onDev ? 240 : (p.isSmart ? 180 : 90)) + bigSecs));
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
@@ -1683,12 +1684,20 @@ class _ChatPageState extends State<ChatPage> {
         }
         p.lastUsed = DateTime.now();
         var lastUi = DateTime.now();
-        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(Duration(seconds: onDev ? 240 : (p.isSmart ? 150 : 90)))) {
+        await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(Duration(seconds: (onDev ? 240 : (p.isSmart ? 150 : 90)) + bigSecs))) {
           if (!line.startsWith('data:')) continue;
           final d = line.substring(5).trim();
           if (d == '[DONE]') break;
           try {
             final ch = jsonDecode(d)['choices'][0];
+            final rs = ch['delta']?['reasoning_content'] ?? ch['delta']?['reasoning'];
+            if (rs is String && rs.isNotEmpty) {
+              reply.think += rs;
+              if (DateTime.now().difference(lastUi).inMilliseconds > 150) {
+                lastUi = DateTime.now();
+                if (mounted) setState(() {});
+              }
+            }
             final delta = ch['delta']?['content'];
             if (delta is String) {
               reply.text += delta;
@@ -1736,8 +1745,10 @@ class _ChatPageState extends State<ChatPage> {
     client = null;
     if (mounted) setState(() => busy = false);
     _save();
+    _pullThink(reply);
     if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text, who: VoiceBox.whoFrom(reply.via));
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
+    if (!reply.text.startsWith('Error')) _afterPlayground(reply, manual);
     if (!reply.text.startsWith('Error')) _afterComputer(reply, manual);
     if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
     if (!reply.text.startsWith('Error')) _afterAgents(reply, manual);
@@ -1763,6 +1774,102 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   // If the AI asked for phone actions, run them through OMNILINK and tell the AI what happened.
+  // Moves <think>...</think> out of the answer and into the Thinking box.
+  void _pullThink(Msg r) {
+    final re = RegExp(r'<think>([\s\S]*?)</think>');
+    final hits = re.allMatches(r.text).toList();
+    if (hits.isEmpty) return;
+    final got = hits.map((e) => e.group(1)!.trim()).join('\n\n');
+    r.think = r.think.isEmpty ? got : '${r.think}\n\n$got';
+    r.text = r.text.replaceAll(re, '').trim();
+  }
+
+  // Vision, from the normal chat, looks at the Playground, posts there, or asks one of its AIs and brings the answer back.
+  Future<void> _afterPlayground(Msg reply, bool manual) async {
+    if (manual) pgDepth = 0;
+    final mm = playRx.firstMatch(reply.text);
+    final o = omniFrom(providers);
+    if (mm == null || o == null || pgDepth >= 4) return;
+    Map<String, dynamic> act;
+    try {
+      final j = jsonDecode(mm.group(1)!.trim());
+      if (j is! Map) return;
+      act = Map<String, dynamic>.from(j);
+    } catch (_) {
+      return;
+    }
+    pgDepth++;
+    final what = (act['action'] ?? '').toString();
+    String out;
+    try {
+      final p = await SharedPreferences.getInstance();
+      final saved = jsonDecode(p.getString('playground_v1') ?? '{}');
+      final list = <Map<String, dynamic>>[
+        for (final e in ((saved['msgs'] ?? []) as List)) Map<String, dynamic>.from(e as Map)
+      ];
+      String recent(int n) {
+        final chat = list.where((e) => e['kind'] == 'chat' || e['kind'] == 'boss').toList();
+        final tail = chat.length > n ? chat.sublist(chat.length - n) : chat;
+        return tail.map((e) => '${e['who']}: ${e['text']}').join('\n');
+      }
+
+      if (what == 'who') {
+        out = 'The Playground has: ${kAgents.map((a) => '${a.name} (${a.role.split('.').first})').join('; ')}. Mode: ${saved['mode'] ?? 'chat'}. Messages so far: ${list.length}.';
+      } else if (what == 'read') {
+        final r = recent(14);
+        out = r.isEmpty ? 'The Playground has no messages yet.' : r;
+      } else if (what == 'say') {
+        final text = (act['text'] ?? '').toString().trim();
+        if (text.isEmpty) {
+          out = 'error: no text to say';
+        } else {
+          final to = (act['to'] ?? '').toString().trim().toUpperCase();
+          list.add({'who': 'BOSS', 'text': '(through Vision) ${to.isEmpty ? '' : '@$to '}$text', 'kind': 'boss'});
+          PgAgent? ag;
+          for (final a in kAgents) {
+            if (a.name == to) ag = a;
+          }
+          if (to.isNotEmpty && ag == null) {
+            out = 'error: there is no AI called $to in the Playground';
+          } else if (ag == null) {
+            out = 'Posted to the Playground. The AIs will see it when the Playground runs.';
+          } else {
+            final r = await http
+                .post(
+                  Uri.parse('${o.base}/chat/completions'),
+                  headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${o.key}'},
+                  body: jsonEncode({
+                    'model': 'auto',
+                    'max_tokens': 700,
+                    'messages': [
+                      {'role': 'system', 'content': 'You are ${ag.name} in the AI Playground, a group chat with BOSS and the other AIs. ${ag.role} ${ag.personal} Answer in 1-4 sentences, in character.'},
+                      {'role': 'user', 'content': 'Recent chat:\n${recent(10)}\n\nBOSS says to you (through Vision): $text'},
+                    ],
+                  }),
+                )
+                .timeout(const Duration(seconds: 120));
+            if (r.statusCode != 200) {
+              out = 'error: ${ag.name} did not answer (${r.statusCode})';
+            } else {
+              final ans = (jsonDecode(utf8.decode(r.bodyBytes))['choices'][0]['message']['content'] ?? '').toString().trim();
+              list.add({'who': ag.name, 'text': ans, 'kind': 'chat'});
+              out = '${ag.name} answered: $ans';
+            }
+          }
+          saved['msgs'] = list.length > 250 ? list.sublist(list.length - 250) : list;
+          await p.setString('playground_v1', jsonEncode(saved));
+        }
+      } else {
+        out = 'error: unknown playground action';
+      }
+    } catch (e) {
+      out = 'error: $e';
+    }
+    if (mounted) setState(() => reply.text = '🎮 playground: $what');
+    _save();
+    if (mounted && !stopped) await _sendCore('[playground result]\n${out.length > 2500 ? out.substring(0, 2500) : out}', false, '🎮 playground result');
+  }
+
   Future<void> _afterReply(Msg reply, bool manual) async {
     if (manual) phoneDepth = 0;
     if (!phoneTools) return;
@@ -2079,6 +2186,17 @@ class _ChatPageState extends State<ChatPage> {
                 final p = await SharedPreferences.getInstance();
                 await p.setBool('phoneTools', v);
                 setState(() => phoneTools = v);
+                setD(() {});
+              },
+            ),
+            SwitchListTile(
+              title: const Text('Show the AI\'s thinking'),
+              subtitle: const Text('Asks the AI to think before it answers, and shows that under the reply. Models that already think (like Nemotron) show it even when this is off.'),
+              value: thinkFirst,
+              onChanged: (v) async {
+                setState(() => thinkFirst = v);
+                final p = await SharedPreferences.getInstance();
+                await p.setBool('thinkFirst', v);
                 setD(() {});
               },
             ),
@@ -2519,6 +2637,17 @@ class _ChatPageState extends State<ChatPage> {
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (m.imageTotal > 0) Text('[${m.imageTotal} image(s) attached]', style: const TextStyle(fontStyle: FontStyle.italic)),
+          if (!me && m.think.isNotEmpty)
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                dense: true,
+                leading: const Icon(Icons.psychology_outlined, size: 16, color: Colors.grey),
+                title: const Text('Thinking', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                children: [Align(alignment: Alignment.centerLeft, child: SelectableText(m.think, style: const TextStyle(fontSize: 12, color: Colors.grey)))],
+              ),
+            ),
           MarkdownBody(data: shownText.isEmpty ? '...' : shownText, selectable: true),
           if (!me && m.via.isNotEmpty && m.text.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 4), child: Text(m.via, style: const TextStyle(fontSize: 10, color: Colors.grey))),
@@ -2681,7 +2810,6 @@ class _ChatPageState extends State<ChatPage> {
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'call', child: ListTile(leading: Icon(Icons.call), title: Text('Offline call'))),
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
-              PopupMenuItem(value: 'local', child: ListTile(leading: Icon(Icons.download_for_offline_outlined), title: Text('On-device models'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
               PopupMenuItem(value: 'tasks', child: ListTile(leading: Icon(Icons.schedule), title: Text('Scheduled tasks'))),
