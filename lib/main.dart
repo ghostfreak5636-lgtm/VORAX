@@ -10,6 +10,7 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'voice.dart';
+import 'policy.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -884,6 +885,7 @@ class _ChatPageState extends State<ChatPage> {
       historyLimit = p.getInt('historyLimit') ?? 30;
       phoneTools = p.getBool('phoneTools') ?? false;
       helperUrl = p.getString('helperUrl') ?? '';
+      Policy.I.load();
       helperKey = p.getString('helperKey') ?? '';
       fileTools = p.getBool('fileTools') ?? false;
       agentTools = p.getBool('agentTools') ?? true;
@@ -1778,12 +1780,21 @@ class _ChatPageState extends State<ChatPage> {
         return;
       }
       final a = c['action'] as String;
-      final ask = !phoneSafe.contains(a) && (!autoMode || phoneAsk.contains(a) || _risky(c));
-      if (ask && !await _confirmPhone(a, c['parameters'])) {
-        lines.add('$a: the user declined');
+      final what = jsonEncode(c['parameters'] ?? {});
+      final v = Policy.I.decide('phone', a, floor: _risky(c), auto: autoMode);
+      if (v == Policy.never) {
+        lines.add('$a: blocked, the user\'s rules do not allow this');
+        Policy.I.log('phone', a, what, 'blocked');
         continue;
       }
-      lines.add('$a: ${await runPhone(o, c)}');
+      if (v == Policy.ask && !await _confirmPhone(a, c['parameters'])) {
+        lines.add('$a: the user declined');
+        Policy.I.log('phone', a, what, 'declined');
+        continue;
+      }
+      final res = await runPhone(o, c);
+      Policy.I.log('phone', a, what, v == Policy.ask ? 'approved' : 'auto');
+      lines.add('$a: $res');
     }
     if (mounted) setState(() => reply.text = '📱 ${calls.take(maxCalls).map((c) => c['action']).join(', ')}');
     _save();
@@ -1842,7 +1853,16 @@ class _ChatPageState extends State<ChatPage> {
     }
     final short = jsonEncode(act);
     if (mounted) setState(() => reply.text = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK…');
+    final v = Policy.I.decide('computer', type, floor: Policy.floorComputer(act));
+    if (v == Policy.never) {
+      Policy.I.log('computer', type, short, 'blocked');
+      if (mounted) setState(() => reply.text = '💻 $type: blocked by your rules');
+      _save();
+      if (mounted && !stopped) await _sendCore('[computer result]\nerror: blocked, the user\'s rules do not allow this', false, '💻 computer result');
+      return;
+    }
     final r = await runComputer(helperUrl, helperKey, act, () async {
+      if (v == Policy.allow) return true;
       final ok = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
@@ -1857,6 +1877,7 @@ class _ChatPageState extends State<ChatPage> {
       return ok ?? false;
     });
     compDepth++;
+    Policy.I.log('computer', type, short, r['error'] != null ? 'failed' : (v == Policy.ask ? 'approved' : 'auto'));
     String text;
     if (r['error'] != null) {
       text = 'error: ${r['error']}';
@@ -2088,6 +2109,12 @@ class _ChatPageState extends State<ChatPage> {
               },
             ),
             ListTile(
+              leading: const Icon(Icons.shield),
+              title: const Text('Rules and activity log'),
+              subtitle: Text(Policy.I.trusting ? 'Trusting the AI for a while. Tap to change.' : 'Choose what the AI may do without asking, and see what it did.'),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PolicyPage())),
+            ),
+            ListTile(
               leading: const Icon(Icons.laptop),
               title: const Text('Laptop link'),
               subtitle: Text(helperUrl.isEmpty ? 'Not set. Run windows_helper.py on the laptop, then enter its address and key.' : helperUrl),
@@ -2099,7 +2126,7 @@ class _ChatPageState extends State<ChatPage> {
                   builder: (c) => AlertDialog(
                     title: const Text('Laptop link'),
                     content: Column(mainAxisSize: MainAxisSize.min, children: [
-                      TextField(controller: u, decoration: const InputDecoration(labelText: 'Address, like http://192.168.1.20:8799')),
+                      TextField(controller: u, decoration: const InputDecoration(labelText: 'Address: http://192.168.1.20:8799, or the laptop\'s Tailscale address (100.x.x.x) from anywhere')),
                       TextField(controller: k, obscureText: true, decoration: const InputDecoration(labelText: 'Helper key (from helper_key.txt)')),
                     ]),
                     actions: [
