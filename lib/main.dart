@@ -87,13 +87,17 @@ const computerNote = '\n\nYou can use the user\'s Windows laptop. Every action w
 final computerRx = RegExp(r'```computer\s*([\s\S]*?)```');
 double compScale = 1.0;
 
-Future<Map<String, dynamic>> runComputer(String url, String key, Map<String, dynamic> action) async {
+Future<Map<String, dynamic>> runComputer(String url, String key, Map<String, dynamic> action, Future<bool> Function() ask) async {
   final h = {'Content-Type': 'application/json', 'X-Helper-Key': key};
   final base = url.trim().replaceAll(RegExp(r'/+$'), '');
   try {
     final r = await http.post(Uri.parse('$base/request'), headers: h, body: jsonEncode({'agent': 'vision', 'action': action})).timeout(const Duration(seconds: 15));
     if (r.statusCode != 200) return {'error': 'the laptop helper said ${r.statusCode}: ${r.body}'};
     final id = jsonDecode(r.body)['id'];
+    // The owner approves right here in Vision (one tap), so the laptop's web page is not needed.
+    final yes = await ask();
+    await http.post(Uri.parse('$base/${yes ? 'approve' : 'deny'}/$id'), headers: h).timeout(const Duration(seconds: 15));
+    if (!yes) return {'error': 'the user denied it'};
     final end = DateTime.now().add(const Duration(seconds: 130));
     while (DateTime.now().isBefore(end)) {
       await Future.delayed(const Duration(seconds: 2));
@@ -1837,8 +1841,21 @@ class _ChatPageState extends State<ChatPage> {
       } catch (_) {}
     }
     final short = jsonEncode(act);
-    if (mounted) setState(() => reply.text = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK on the laptop page…');
-    final r = await runComputer(helperUrl, helperKey, act);
+    if (mounted) setState(() => reply.text = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK…');
+    final r = await runComputer(helperUrl, helperKey, act, () async {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Allow laptop action?'),
+          content: Text(short.length > 300 ? short.substring(0, 300) : short),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+          ],
+        ),
+      );
+      return ok ?? false;
+    });
     compDepth++;
     String text;
     if (r['error'] != null) {
