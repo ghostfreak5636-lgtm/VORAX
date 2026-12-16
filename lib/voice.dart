@@ -239,7 +239,7 @@ class VoiceBox {
     if (clean.isEmpty) return;
     lastError = '';
     lastUsedPhone = false;
-    final chunks = _split(clean.length > 20000 ? clean.substring(0, 20000) : clean, 800);
+    final chunks = _split(clean.length > 100000 ? clean.substring(0, 100000) : clean, 800);
     final useOnline = online && hasGeminiKey;
     if (!useOnline) {
       lastUsedPhone = true;
