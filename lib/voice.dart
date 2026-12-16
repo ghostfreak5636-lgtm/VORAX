@@ -231,6 +231,9 @@ class VoiceBox {
     await _speakInner(text, who, fast, true);
   }
 
+  static const int maxChars = 100000; // the most that is read in one go
+  static const int maxOnlineChunks = 12; // about 9,000 characters read by the online voice; the phone voice reads the rest, so the free quota is not used up
+
   Future<void> _speakInner(String text, String who, bool fast, bool interrupt) async {
     if (interrupt) await stop();
     final my = ++_gen;
@@ -239,31 +242,56 @@ class VoiceBox {
     if (clean.isEmpty) return;
     lastError = '';
     lastUsedPhone = false;
-    final chunks = _split(clean.length > 100000 ? clean.substring(0, 100000) : clean, 800);
+    final chunks = _split(clean.length > maxChars ? clean.substring(0, maxChars) : clean, 800);
     final useOnline = online && hasGeminiKey;
     if (!useOnline) {
       lastUsedPhone = true;
       lastVia = 'phone';
-      await _phone(clean.length > 20000 ? clean.substring(0, 20000) : clean, who, my);
+      await _phone(clean.length > maxChars ? clean.substring(0, maxChars) : clean, who, my);
       return;
     }
     final voice = voiceFor(who);
     Future<Uint8List?> next = _synth(chunks[0], who, voice, fast);
     for (var i = 0; i < chunks.length; i++) {
       if (my != _gen) return;
-      final bytes = await next;
-      // start the next chunk while this one plays
-      next = (i + 1 < chunks.length) ? _synth(chunks[i + 1], who, voice, fast) : Future<Uint8List?>.value(null);
-      if (my != _gen) return;
-      if (bytes == null) {
-        // online voice failed: the phone voice reads the rest
+      if (i >= maxOnlineChunks) {
         lastUsedPhone = true;
         lastVia = 'phone';
         await _phone(chunks.sublist(i).join(' '), who, my);
         return;
       }
-      await _play(bytes, my);
+      final bytes = await next;
+      // start the next chunk while this one plays
+      next = (i + 1 < chunks.length && i + 1 < maxOnlineChunks) ? _synth(chunks[i + 1], who, voice, fast) : Future<Uint8List?>.value(null);
+      if (my != _gen) return;
+      if (bytes == null || _tooShort(bytes, chunks[i])) {
+        // online voice failed, or sent audio that stops early: the phone voice reads from here to the end
+        if (bytes != null) lastError = 'The online voice stopped early.';
+        lastUsedPhone = true;
+        lastVia = 'phone';
+        await _phone(chunks.sublist(i).join(' '), who, my);
+        return;
+      }
+      final ok = await _play(bytes, my);
+      if (!ok && my == _gen) {
+        lastUsedPhone = true;
+        lastVia = 'phone';
+        await _phone(chunks.sublist(i).join(' '), who, my);
+        return;
+      }
     }
+  }
+
+  // True when a clip is much shorter than the words it should be saying (the online voice sometimes stops in the middle).
+  bool _tooShort(Uint8List b, String text) {
+    try {
+      if (text.length < 200 || b.length < 100) return false;
+      if (b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46) {
+        final byteRate = ByteData.sublistView(b).getUint32(28, Endian.little);
+        if (byteRate > 4000) return (b.length - 44) / byteRate < text.length / 30;
+      }
+    } catch (_) {}
+    return false;
   }
 
   List<String> _split(String t, int max) {
@@ -280,7 +308,7 @@ class VoiceBox {
     return out;
   }
 
-  Future<void> _play(Uint8List bytes, int my) async {
+  Future<bool> _play(Uint8List bytes, int my) async {
     final done = Completer<void>();
     _wait = done;
     final sub = _player.onPlayerComplete.listen((_) {
@@ -289,8 +317,10 @@ class VoiceBox {
     try {
       await _player.play(BytesSource(bytes));
       await done.future.timeout(Duration(seconds: _secsFor(bytes)), onTimeout: () {});
+      return true;
     } catch (e) {
       lastError = 'Could not play the audio: $e';
+      return false;
     } finally {
       await sub.cancel();
     }
@@ -410,17 +440,20 @@ class VoiceBox {
       lastVia = 'gemini (saved clip)';
       return hit;
     }
-    final secs = fast ? 12 : 40;
+    // one chunk gets at most 30 seconds across all the online voices, then the phone voice takes over (12 on calls)
+    final deadline = DateTime.now().add(Duration(seconds: fast ? 12 : 30));
+    int secs() => deadline.difference(DateTime.now()).inSeconds.clamp(4, 20).toInt();
+    bool late() => DateTime.now().isAfter(deadline);
     var tried = 0;
     var errs = <String>[];
     // Branch 1: Gemini, every key, every voice model
     for (var ki = 0; ki < _geminiKeys.length; ki++) {
       for (final model in _geminiModels) {
-        if (fast && tried >= 2) break;
+        if (late() || (fast && tried >= 2)) break;
         final branch = 'gemini:$ki:$model';
         if (_resting(branch)) continue;
         tried++;
-        final r = await _gemini(_geminiKeys[ki], model, text, voice, secs);
+        final r = await _gemini(_geminiKeys[ki], model, text, voice, secs());
         if (r.bytes != null) {
           lastVia = 'gemini ${model.replaceFirst('gemini-', '')}${ki > 0 ? ' (key ${ki + 1})' : ''}';
           return _remember(ck, r.bytes!);
@@ -430,9 +463,9 @@ class VoiceBox {
       }
     }
     // Branch 2: Groq Orpheus
-    if (_groqKey.isNotEmpty && !_resting('groq') && !(fast && tried >= 2)) {
+    if (_groqKey.isNotEmpty && !_resting('groq') && !late() && !(fast && tried >= 2)) {
       tried++;
-      final r = await _groq(text, _groqVoice[who] ?? 'hannah', secs);
+      final r = await _groq(text, _groqVoice[who] ?? 'hannah', secs());
       if (r.bytes != null) {
         lastVia = 'groq orpheus';
         return r.bytes;
