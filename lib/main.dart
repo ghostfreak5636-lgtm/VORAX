@@ -97,11 +97,15 @@ const autoNote = '\n\nAUTOPILOT is ON for this task. Work step by step toward th
     'If you need a password, a payment, sending money or a message, deleting, or anything the user did not clearly ask for, stop and ask in plain words.';
 
 // ---------------------------------------------------------------- the Windows laptop (through windows_helper.py)
-const computerNote = '\n\nYou can use the user\'s Windows laptop. Every action waits for the user to approve it on their phone, so use few and wait for the result. Put one fenced block in your reply:\n'
+const computerNote = '\n\nYou can use the user\'s Windows laptop. Every action waits for the user to approve it on their phone. Put one fenced block in your reply, and write one short sentence before it saying what you are doing and why:\n'
     '```computer\n{"type":"screenshot"}\n```\n'
     'Types: screenshot (you then receive the picture), click {"x":0,"y":0,"double":false,"button":"left"} (x,y are pixels in the screenshot picture), type {"text":"..."}, key {"keys":["ctrl","s"]}, '
-    'open {"target":"notepad"} (notepad, calculator, paint, explorer, task manager, chrome, edge, obs, or an https link), run {"command":"hostname"} (hostname, whoami, ipconfig, tasklist, systeminfo). '
-    'One action per reply. Never type passwords. Do only what the user asked.';
+    'open {"target":"notepad"} (notepad, calculator, paint, explorer, task manager, chrome, edge, obs, or an https link), run {"command":"hostname"} (hostname, whoami, ipconfig, tasklist, systeminfo).\n'
+    'FILES (best way to build things, much better than typing): write_files {"files":[{"path":"Game/src/server/Main.server.lua","content":"..."}]} writes up to 25 text files in one go into the laptop folder VisionWork (paths are relative to it, no programs or scripts like .exe .bat .py), '
+    'write_file {"path":"..","content":".."}, read_file {"path":".."}, list_files {}, open_file {"path":"Game.rbxlx"}.\n'
+    'ROBLOX: do not type code into Studio. Write a Rojo project with write_files (a default.project.json plus src/ folders of .lua files), then install_rojo {} once, then rojo_build {"project":"Game/default.project.json","out":"Game.rbxlx"}, then open_file {"path":"Game.rbxlx"} which opens it in Roblox Studio. Then take a screenshot to check. '
+    'Paid random rewards on Roblox must show their odds to players, so put the drop rates on screen.\n'
+    'Never claim an action happened unless you have its result. After each result decide the next step yourself and keep going until the job is done; only stop to ask when you truly need the user. Never type passwords. Do only what the user asked.';
 
 final computerRx = RegExp(r'```computer\s*([\s\S]*?)```');
 double compScale = 1.0;
@@ -1691,6 +1695,11 @@ class _ChatPageState extends State<ChatPage> {
   // Moves <think>...</think> out of the answer and into the Thinking box.
   void _pullThink(Msg r) {
     final re = RegExp(r'<think>([\s\S]*?)</think>');
+    if (r.text.trim().isEmpty && r.think.trim().isNotEmpty) {
+      // some models put the whole answer in their reasoning stream
+      r.text = r.think.trim();
+      r.think = '';
+    }
     final hits = re.allMatches(r.text).toList();
     if (hits.isEmpty) return;
     final got = hits.map((e) => e.group(1)!.trim()).join('\n\n');
@@ -1743,7 +1752,7 @@ class _ChatPageState extends State<ChatPage> {
       }
       label = '🔌 ${c.name}: ${what.length > 80 ? what.substring(0, 80) : what}';
     }
-    if (mounted) setState(() => reply.text = label);
+    if (mounted) setState(() => reply.shown = label);
     _save();
     if (mounted && !stopped) await _sendCore('[connection result]\n${out.length > 2500 ? out.substring(0, 2500) : out}', false, '🔌 result');
   }
@@ -1828,7 +1837,7 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) {
       out = 'error: $e';
     }
-    if (mounted) setState(() => reply.text = '🎮 playground: $what');
+    if (mounted) setState(() => reply.shown = '🎮 playground: $what');
     _save();
     if (mounted && !stopped) await _sendCore('[playground result]\n${out.length > 2500 ? out.substring(0, 2500) : out}', false, '🎮 playground result');
   }
@@ -1866,7 +1875,7 @@ class _ChatPageState extends State<ChatPage> {
       Policy.I.log('phone', a, what, v == Policy.ask ? 'approved' : 'auto');
       lines.add('$a: $res');
     }
-    if (mounted) setState(() => reply.text = '📱 ${calls.take(maxCalls).map((c) => c['action']).join(', ')}');
+    if (mounted) setState(() => reply.shown = '📱 ${calls.take(maxCalls).map((c) => c['action']).join(', ')}');
     _save();
     if (autoMode && calls.take(maxCalls).last['action'] != 'ui_dump') {
       await Future.delayed(const Duration(milliseconds: 1300));
@@ -1903,7 +1912,7 @@ class _ChatPageState extends State<ChatPage> {
   // If the AI asked to use the Windows laptop: the helper asks the user on the phone, runs it, and the answer goes back to the AI.
   Future<void> _afterComputer(Msg reply, bool manual) async {
     if (manual) compDepth = 0;
-    if (helperUrl.isEmpty || helperKey.isEmpty || compDepth >= 6) return;
+    if (helperUrl.isEmpty || helperKey.isEmpty || compDepth >= 40) return;
     final mm = computerRx.firstMatch(reply.text);
     if (mm == null) return;
     Map<String, dynamic> act;
@@ -1921,12 +1930,17 @@ class _ChatPageState extends State<ChatPage> {
         act['y'] = ((act['y'] as num) * compScale).round();
       } catch (_) {}
     }
-    final short = jsonEncode(act);
-    if (mounted) setState(() => reply.text = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK…');
+    String short = jsonEncode(act);
+    if (type == 'write_files' && act['files'] is List) {
+      short = 'Write ${(act['files'] as List).length} files into VisionWork: ${(act['files'] as List).take(6).map((f) => f is Map ? f['path'] : '').join(', ')}';
+    } else if (type == 'write_file') {
+      short = 'Write file ${act['path']} (${(act['content'] ?? '').toString().length} characters) into VisionWork';
+    }
+    if (mounted) setState(() => reply.shown = '💻 ${short.length > 90 ? short.substring(0, 90) : short}\nWaiting for your OK…');
     final v = Policy.I.decide('computer', type, floor: Policy.floorComputer(act));
     if (v == Policy.never) {
       Policy.I.log('computer', type, short, 'blocked');
-      if (mounted) setState(() => reply.text = '💻 $type: blocked by your rules');
+      if (mounted) setState(() => reply.shown = '💻 $type: blocked by your rules');
       _save();
       if (mounted && !stopped) await _sendCore('[computer result]\nerror: blocked, the user\'s rules do not allow this', false, '💻 computer result');
       return;
@@ -1961,7 +1975,11 @@ class _ChatPageState extends State<ChatPage> {
       final s = jsonEncode(r);
       text = s.length > 1500 ? s.substring(0, 1500) : s;
     }
-    if (mounted) setState(() => reply.text = '💻 ${type.isEmpty ? 'computer' : type}: ${r['error'] != null ? 'failed' : 'done'}');
+    if (mounted) setState(() {
+      final pre = reply.text.replaceAll(computerRx, '').trim();
+      final lbl = '💻 ${type.isEmpty ? 'computer' : type}: ${r['error'] != null ? 'failed: ${r['error']}' : 'done'}';
+      reply.shown = pre.isEmpty ? lbl : '$pre\n\n$lbl';
+    });
     _save();
     if (mounted && !stopped) await _sendCore('[computer result]\n$text', false, '💻 computer result');
   }
@@ -1979,7 +1997,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     final rest = reply.text.replaceAll(agentRx, '').trim();
     final summary = calls.take(3).map((c) => '🤝 ${c['action']} ${c['agent'] ?? ''}'.trim()).join(', ');
-    if (mounted) setState(() => reply.text = rest.isEmpty ? summary : '$rest\n\n$summary');
+    if (mounted) setState(() => reply.shown = rest.isEmpty ? summary : '$rest\n\n$summary');
     _save();
     agentDepth++;
     if (agentDepth <= 3 && mounted) {
@@ -2038,7 +2056,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     final rest = reply.text.replaceAll(WebTools.rx, '').trim();
     final summary = names.join('\n');
-    if (mounted) setState(() => reply.text = rest.isEmpty ? summary : '$rest\n\n$summary');
+    if (mounted) setState(() => reply.shown = rest.isEmpty ? summary : '$rest\n\n$summary');
     _save();
     toolDepth++;
     if (toolDepth <= 4 && mounted) {
@@ -2081,7 +2099,7 @@ class _ChatPageState extends State<ChatPage> {
     if (parsed.ops.isEmpty) return;
     if (!await _storageOk()) {
       if (mounted) {
-        setState(() => reply.text = '${parsed.rest}\n\n📁 I need file access first. Allow it on the page that just opened, then ask me again.'.trim());
+        setState(() => reply.shown = '${parsed.rest}\n\n📁 I need file access first. Allow it on the page that just opened, then ask me again.'.trim());
       }
       return;
     }
@@ -2098,7 +2116,7 @@ class _ChatPageState extends State<ChatPage> {
       if (o.kind == 'read' || o.kind == 'list' || r.contains('failed (') || r.contains('refused')) needsAnswer = true;
     }
     final summary = lines.map((l) => '📁 ${l.split('\n').first}').join('\n');
-    if (mounted) setState(() => reply.text = '${parsed.rest}\n\n$summary'.trim());
+    if (mounted) setState(() => reply.shown = '${parsed.rest}\n\n$summary'.trim());
     _save();
     fileDepth++;
     if (needsAnswer && fileDepth <= 3 && mounted) {

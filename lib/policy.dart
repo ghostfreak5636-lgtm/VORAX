@@ -44,6 +44,13 @@ class Policy {
     'type': ['Type on the keyboard', 'ask'],
     'key': ['Press keys like Ctrl+S', 'ask'],
     'run': ['Run an allowed command', 'ask'],
+    'write_files': ['Save files into the VisionWork folder on the laptop', 'ask'],
+    'write_file': ['Save one file into the VisionWork folder', 'ask'],
+    'read_file': ['Read a file from the VisionWork folder', 'allow'],
+    'list_files': ['List the VisionWork folder', 'allow'],
+    'open_file': ['Open a file from VisionWork (like a Roblox place)', 'ask'],
+    'install_rojo': ['Download Rojo, the Roblox tool, from its GitHub page', 'ask'],
+    'rojo_build': ['Build a Roblox place file with Rojo', 'ask'],
   };
 
   // Trust time never covers these. They only run without asking if you set them to Always allow yourself.
@@ -56,6 +63,7 @@ class Policy {
     'computer:type',
     'computer:key',
     'computer:run',
+    'computer:install_rojo',
   };
 
   Map<String, String> _phone = {};
