@@ -15,7 +15,7 @@ const _sys = 'You animate stick figures. Reply with ONLY one JSON object, no wor
     'Rules: canvas is 0..1 in both directions (y grows downward, ground near 0.85). x,y is the HIP position. All angles are degrees. '
     'Torso: 0 is upright, positive leans right. head: extra head tilt. Limb angles are absolute from straight DOWN, positive swings toward the right of the screen '
     '(180 is straight up). la/ra = left/right arm as [upper arm, forearm]. ll/rl = left/right leg as [thigh, shin]. '
-    'Give 6 to 24 keyframes per figure with t in seconds ascending; the app smooths between them. Use real motion: bend knees, swing arms opposite to legs, move the hips up and down. '
+    'Give 6 to 14 keyframes per figure with t in seconds ascending; the app smooths between them. Use real motion: bend knees, swing arms opposite to legs, move the hips up and down. '
     'Optional per figure: "scale" (default 1). Maximum 3 figures, maximum 12 seconds.';
 
 class _Fr {
@@ -221,7 +221,7 @@ class _StickPageState extends State<StickPage> with SingleTickerProviderStateMix
               body: jsonEncode({
                 'model': 'auto',
                 'temperature': 0.6,
-                'max_tokens': 6000,
+                'max_tokens': 3500,
                 'messages': [
                   {'role': 'system', 'content': _sys},
                   {'role': 'user', 'content': (rawJson.isNotEmpty && anim != null ? 'Current animation:\n$rawJson\n\nChange it like this: ' : 'Animate: ') + t},

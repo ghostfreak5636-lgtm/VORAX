@@ -69,15 +69,24 @@ class PlaygroundPage extends StatefulWidget {
 }
 
 class _PlaygroundPageState extends State<PlaygroundPage> {
-  final List<Map<String, dynamic>> msgs = [];
-  final List<Map<String, dynamic>> tasks = [];
-  final Map<String, String> files = {};
-  String mode = 'chat';
-  int nextTask = 1;
-  int nextAsk = 1;
-  bool forever = false;
-  Timer? _poll;
-  bool busy = false, auto = false, _stop = false, voice = false;
+  // The team's state lives here (not in the page) so non-stop work keeps going when you leave the page.
+  static final List<Map<String, dynamic>> msgs = [];
+  static final List<Map<String, dynamic>> tasks = [];
+  static final Map<String, String> files = {};
+  static String mode = 'chat';
+  static int nextTask = 1;
+  static int nextAsk = 1;
+  static bool forever = false;
+  static bool busy = false, auto = false, _stop = false, voice = false;
+  static bool follow = true;
+  static bool wantNonStop = false;
+  static int _gen = 0;
+  static int _problems = 0;
+  static DateTime _busyAt = DateTime.now();
+  static Timer? _poll;
+  static Timer? _dog;
+  static final ValueNotifier<int> _tickN = ValueNotifier<int>(0);
+  static _PlaygroundPageState? _live;
   Gateway? gw;
   final input = TextEditingController();
   final scroll = ScrollController();
@@ -85,15 +94,72 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   @override
   void initState() {
     super.initState();
-    _load();
-    _poll = Timer.periodic(const Duration(seconds: 6), (_) => _checkInbox());
+    _live = this;
+    follow = true;
+    _tickN.addListener(_onTick);
+    if (!auto) _load(); // while the team is running, what is in memory is the truth
+    _ensureTimers();
+    if (auto) _followDown();
+  }
+
+  void _onTick() {
+    if (mounted) setState(() {});
+  }
+
+  static void _ss(VoidCallback f) {
+    f();
+    _tickN.value++;
+  }
+
+  void _ensureTimers() {
+    _poll ??= Timer.periodic(const Duration(seconds: 6), (_) => _checkInbox());
+  }
+
+  // Watchdog: if non-stop is wanted and the team has stopped or a turn is stuck, free it and start again.
+  void _watch() {
+    _dog ??= Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!wantNonStop) {
+        _dog?.cancel();
+        _dog = null;
+        return;
+      }
+      if (busy && DateTime.now().difference(_busyAt) > const Duration(minutes: 6)) {
+        _gen++;
+        _ss(() {
+          busy = false;
+          auto = false;
+        });
+        _add('', 'Watchdog: a turn got stuck, so I freed it.', 'sys');
+      }
+      if (!busy && !auto && !_waiting) {
+        _add('', 'Watchdog: the team had stopped, starting it again.', 'sys');
+        _runAuto(true);
+      }
+    });
+  }
+
+  void _followDown() {
+    if (!follow) return;
+    void go() {
+      try {
+        if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
+      } catch (_) {}
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => go());
+    Future.delayed(const Duration(milliseconds: 150), go);
   }
 
   @override
   void dispose() {
-    _stop = true;
-    _poll?.cancel();
-    VoiceBox.I.stop();
+    if (identical(_live, this)) _live = null;
+    _tickN.removeListener(_onTick);
+    if (!auto) {
+      _stop = true;
+      _poll?.cancel();
+      _poll = null;
+      VoiceBox.I.stop();
+    }
     input.dispose();
     scroll.dispose();
     super.dispose();
@@ -105,6 +171,9 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       final s = p.getString('playground_v1');
       if (s != null) {
         final j = jsonDecode(s) as Map;
+        msgs.clear();
+        tasks.clear();
+        files.clear();
         msgs.addAll(((j['msgs'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)));
         tasks.addAll(((j['tasks'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)));
         files.addAll(((j['files'] as Map?) ?? {}).map((k, v) => MapEntry(k.toString(), v.toString())));
@@ -113,7 +182,8 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         nextAsk = (j['nextAsk'] is num) ? (j['nextAsk'] as num).toInt() : 1;
       }
     } catch (_) {}
-    if (mounted) setState(() {});
+    _ss(() {});
+    _followDown();
   }
 
   Future<void> _save() async {
@@ -128,10 +198,8 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     msgs.add({'who': who, 'text': text, 'kind': kind});
     // read the AIs' lines aloud, each with its own voice, one after the other
     if (voice && kind == 'chat' && who.isNotEmpty && who != 'BOSS' && who != 'HYDRA') VoiceBox.I.enqueue(text, who.toLowerCase());
-    if (mounted) setState(() {});
-    Future.delayed(const Duration(milliseconds: 80), () {
-      if (scroll.hasClients) scroll.animateTo(scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
-    });
+    _ss(() {});
+    _live?._followDown();
   }
 
   // ------------------------------------------------------------------ talking to the AIs
@@ -250,17 +318,22 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   // ------------------------------------------------------------------ one turn
   Future<void> _tick() async {
     if (busy) return;
-    setState(() => busy = true);
+    _ss(() {
+      busy = true;
+      _busyAt = DateTime.now();
+    });
     try {
       final a = _pickNext();
       final user = 'Group so far:\n${_transcript()}\n\nWrite ${a.name}\'s next message now.';
       final raw = await _ask(_systemFor(a), user, mode == 'chat' ? 700 : 2000);
       await _handle(a, raw);
+      _problems = 0;
     } catch (e) {
       _add('', 'Problem: $e', 'sys');
-      _stop = true;
+      _problems++;
+      if (!wantNonStop) _stop = true;
     }
-    if (mounted) setState(() => busy = false);
+    _ss(() => busy = false);
     _save();
   }
 
@@ -305,7 +378,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       _add('', 'WIKI $t: ${await _wiki(t)}', 'tool');
     }
     if (trending) _add('', 'TRENDING on Hacker News:\n${await _trending()}', 'tool');
-    if (mounted) setState(() {});
+    _ss(() {});
   }
 
   Future<String> _wiki(String t) async {
@@ -354,7 +427,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
 
   // Answers typed into the notification's reply box arrive here.
   Future<void> _checkInbox() async {
-    if (!mounted) return;
+    if (!auto && _live == null) return;
     try {
       final g = gw ?? await Gateway.connect();
       gw = g;
@@ -382,56 +455,73 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
 
   Future<void> _runAuto([bool nonStop = false]) async {
     if (auto) return;
-    setState(() {
+    final my = ++_gen;
+    _ss(() {
       auto = true;
       forever = nonStop;
+      wantNonStop = nonStop;
       _stop = false;
     });
+    _ensureTimers();
+    if (nonStop) _watch();
     var n = 0;
-    final cap = nonStop ? 1000 : 12;
-    var failures = 0;
-    while (n < cap && !_stop && mounted) {
-      if (_waiting) {
-        if (!nonStop) {
-          _add('', 'Waiting for your answer or decision.', 'sys');
-          break;
+    final cap = nonStop ? 100000 : 12;
+    var idle = 0;
+    try {
+      while (n < cap && !_stop && my == _gen) {
+        if (_waiting) {
+          if (!nonStop) {
+            _add('', 'Waiting for your answer or decision.', 'sys');
+            break;
+          }
+          // non-stop: stay paused until BOSS answers, then carry on by itself
+          await Future.delayed(const Duration(seconds: 3));
+          continue;
         }
-        // non-stop: stay paused until BOSS answers, then carry on by itself
-        await Future.delayed(const Duration(seconds: 3));
-        continue;
-      }
-      final before = msgs.length;
-      await _tick();
-      n++;
-      if (msgs.length == before) {
-        failures++;
-        if (failures >= 6) {
-          _add('', 'The team has nothing more to add, so non-stop mode paused. Tell them what is next.', 'sys');
-          break;
+        final before = msgs.length;
+        await _tick();
+        if (my != _gen) return;
+        n++;
+        if (msgs.length == before) {
+          idle++;
+          if (idle >= 6) {
+            _add('', 'The team has nothing more to add, so non-stop mode paused. Tell them what is next.', 'sys');
+            wantNonStop = false;
+            break;
+          }
+        } else {
+          idle = 0;
         }
-      } else {
-        failures = 0;
+        if (_stop) break;
+        if (_problems > 0) {
+          if (_problems >= 15) {
+            _add('', 'Too many failures in a row, so non-stop mode paused. Check your AI providers, then press Non-stop again.', 'sys');
+            wantNonStop = false;
+            break;
+          }
+          await Future.delayed(Duration(seconds: (_problems * 20).clamp(20, 180)));
+        }
+        await Future.delayed(const Duration(milliseconds: 900));
       }
-      if (_stop) break;
-      if (msgs.isNotEmpty && msgs.last['text'].toString().startsWith('Problem:')) {
-        await Future.delayed(const Duration(seconds: 20));
+    } finally {
+      if (my == _gen) {
+        _ss(() {
+          auto = false;
+          forever = false;
+        });
       }
-      await Future.delayed(const Duration(milliseconds: 900));
     }
-    if (mounted) setState(() {
-      auto = false;
-      forever = false;
-    });
   }
 
   Future<void> _rewind(int i) async {
     _stop = true;
+    wantNonStop = false;
     for (var k = 0; k < 600 && busy; k++) {
       await Future.delayed(const Duration(milliseconds: 100));
     }
     VoiceBox.I.stop();
     if (!mounted || i < 0 || i >= msgs.length) return;
-    setState(() => msgs.removeRange(i, msgs.length));
+    _ss(() => msgs.removeRange(i, msgs.length));
     _save();
   }
 
@@ -441,7 +531,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     final t = m['text'].toString();
     await _rewind(i);
     if (!mounted) return;
-    setState(() {
+    _ss(() {
       input.text = t.replaceFirst(RegExp(r'^\(to [^)]*\) '), '');
       input.selection = TextSelection.collapsed(offset: input.text.length);
     });
@@ -466,13 +556,13 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   }
 
   void _decide(Map<String, dynamic> m, bool yes) {
-    setState(() => m['state'] = yes ? 'approved' : 'rejected');
+    _ss(() => m['state'] = yes ? 'approved' : 'rejected');
     _add('', yes ? 'BOSS APPROVED: ${m['text']}' : 'BOSS REJECTED: ${m['text']}', 'sys');
     _save();
   }
 
   void _start(String m) {
-    setState(() => mode = m);
+    _ss(() => mode = m);
     if (msgs.isEmpty || m != 'chat') {
       if (m == 'hydra') {
         _add('', 'HYDRA mode on. Give the team a market or area to hunt in (or just press Run) and they will scout, write briefs and ask you before anything real happens.', 'sys');
@@ -498,7 +588,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
               icon: Icon(voice ? Icons.volume_up : Icons.volume_off),
               tooltip: voice ? 'Voices on' : 'Voices off',
               onPressed: () {
-                setState(() => voice = !voice);
+                _ss(() => voice = !voice);
                 if (!voice) VoiceBox.I.stop();
               },
             ),
@@ -506,7 +596,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
               icon: const Icon(Icons.tune),
               onSelected: (v) {
                 if (v == 'clear') {
-                  setState(() {
+                  _ss(() {
                     msgs.clear();
                     tasks.clear();
                     files.clear();
@@ -617,7 +707,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
                 visualDensity: VisualDensity.compact,
                 icon: Icon(m['vote'] == 1 ? Icons.thumb_up : Icons.thumb_up_outlined, size: 16),
                 onPressed: () {
-                  setState(() => m['vote'] = m['vote'] == 1 ? 0 : 1);
+                  _ss(() => m['vote'] = m['vote'] == 1 ? 0 : 1);
                   _save();
                 },
               ),
@@ -625,7 +715,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
                 visualDensity: VisualDensity.compact,
                 icon: Icon(m['vote'] == -1 ? Icons.thumb_down : Icons.thumb_down_outlined, size: 16),
                 onPressed: () {
-                  setState(() => m['vote'] = m['vote'] == -1 ? 0 : -1);
+                  _ss(() => m['vote'] = m['vote'] == -1 ? 0 : -1);
                   _save();
                 },
               ),
@@ -657,7 +747,32 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
                   ]),
                 ),
               )
-            : ListView.builder(controller: scroll, itemCount: msgs.length, itemBuilder: (_, i) => _bubble(msgs[i])),
+            : Stack(children: [
+                NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    if (n.metrics.axis == Axis.vertical && (n is UserScrollNotification || (n is ScrollUpdateNotification && n.dragDetails != null))) {
+                      final atEnd = n.metrics.maxScrollExtent - n.metrics.pixels < 120;
+                      if (atEnd != follow) _ss(() => follow = atEnd);
+                    }
+                    return false;
+                  },
+                  child: ListView.builder(controller: scroll, itemCount: msgs.length, itemBuilder: (_, i) => _bubble(msgs[i])),
+                ),
+                if (!follow)
+                  Positioned(
+                    right: 14,
+                    bottom: 10,
+                    child: FloatingActionButton.small(
+                      backgroundColor: const Color(0xFF5E3C9E),
+                      foregroundColor: Colors.white,
+                      onPressed: () {
+                        _ss(() => follow = true);
+                        _followDown();
+                      },
+                      child: const Icon(Icons.arrow_downward),
+                    ),
+                  ),
+              ]),
       ),
       if (busy) const LinearProgressIndicator(minHeight: 2),
       Padding(
@@ -670,7 +785,10 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
             const SizedBox(width: 8),
             FilledButton(onPressed: busy ? null : () => _runAuto(true), child: const Text('Non-stop')),
           ] else
-            FilledButton(onPressed: () => setState(() => _stop = true), child: const Text('Stop')),
+            FilledButton(onPressed: () => _ss(() {
+              _stop = true;
+              wantNonStop = false;
+            }), child: const Text('Stop')),
         ]),
       ),
       Padding(
@@ -700,7 +818,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
           leading: Checkbox(
             value: t['status'] == 'done',
             onChanged: (v) {
-              setState(() => t['status'] = v == true ? 'done' : 'open');
+              _ss(() => t['status'] = v == true ? 'done' : 'open');
               _save();
             },
           ),
@@ -709,7 +827,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
           trailing: IconButton(
             icon: const Icon(Icons.delete_outline),
             onPressed: () {
-              setState(() => tasks.remove(t));
+              _ss(() => tasks.remove(t));
               _save();
             },
           ),
@@ -752,7 +870,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
               IconButton(
                 icon: const Icon(Icons.delete_outline),
                 onPressed: () {
-                  setState(() => files.remove(name));
+                  _ss(() => files.remove(name));
                   _save();
                   Navigator.pop(c);
                 },
