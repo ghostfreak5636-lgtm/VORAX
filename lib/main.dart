@@ -30,8 +30,15 @@ import 'phone_agent_page.dart';
 import 'tasks_page.dart';
 import 'web_tools.dart';
 import 'upgrade_page.dart';
+import 'theme.dart';
+import 'connections.dart';
 
-void main() => runApp(const App());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Themer.I.load();
+  await Connections.load();
+  runApp(const App());
+}
 
 // ---------------------------------------------------------------- phone control (Vision's own hands, through OMNILINK)
 const phoneSafe = {
@@ -83,6 +90,7 @@ const playNote = '\n\nYou can also reach the Playground, the group chat where th
     'Actions: who (the AIs and what each does), read (the latest messages there), say {"to":"FRIDAY","text":"..."} (post a message; with "to" that AI answers you straight away, without "to" it is only posted). '
     'Use it only when the user asks you to check the playground or talk to those AIs.';
 final playRx = RegExp(r'```playground\s*([\s\S]*?)```');
+final connRx = RegExp(r'```connect\s*([\s\S]*?)```');
 
 const autoNote = '\n\nAUTOPILOT is ON for this task. Work step by step toward the goal. Put up to 4 phone actions in your reply, each in its own ```phone block, then wait: after every step you get the new screen. '
     'Read the screen first. Use ui_click with the words on a button when you can, otherwise ui_tap with the x,y from the screen list. When the goal is finished, or you cannot continue, answer in plain words with no phone block. '
@@ -625,10 +633,14 @@ class _Verdict {
 class App extends StatelessWidget {
   const App({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData.dark(useMaterial3: true),
-        home: const ChatPage(),
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: Themer.I,
+        builder: (_, __) => MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: Themer.I.theme(),
+          builder: (context, child) => Stack(fit: StackFit.expand, children: [const LookBackground(), child ?? const SizedBox.shrink()]),
+          home: const ChatPage(),
+        ),
       );
 }
 
@@ -662,6 +674,7 @@ class _ChatPageState extends State<ChatPage> {
   int phoneDepth = 0, fileDepth = 0, agentDepth = 0, toolDepth = 0, compDepth = 0;
   bool autoMode = false, thinkFirst = false;
   int pgDepth = 0;
+  int connDepth = 0;
   String helperUrl = '', helperKey = '';
   List<String> _nextImgs = [];
   http.Client? client;
@@ -1556,7 +1569,7 @@ class _ChatPageState extends State<ChatPage> {
           'stream': true,
           'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
           'messages': [
-            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + playNote + memoryNote},
+            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + Connections.note() + playNote + memoryNote},
             ..._buildMessages(p, hist, um),
           ],
         });
@@ -1649,6 +1662,7 @@ class _ChatPageState extends State<ChatPage> {
     if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text, who: VoiceBox.whoFrom(reply.via));
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
     if (!reply.text.startsWith('Error')) _afterPlayground(reply, manual);
+    if (!reply.text.startsWith('Error')) _afterConnect(reply, manual);
     if (!reply.text.startsWith('Error')) _afterComputer(reply, manual);
     if (!reply.text.startsWith('Error')) _afterFiles(reply, manual);
     if (!reply.text.startsWith('Error')) _afterAgents(reply, manual);
@@ -1685,6 +1699,55 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   // Vision, from the normal chat, looks at the Playground, posts there, or asks one of its AIs and brings the answer back.
+  Future<void> _afterConnect(Msg reply, bool manual) async {
+    if (manual) connDepth = 0;
+    final mm = connRx.firstMatch(reply.text);
+    if (mm == null || connDepth >= 4) return;
+    Map<String, dynamic> act;
+    try {
+      final j = jsonDecode(mm.group(1)!.trim());
+      if (j is! Map) return;
+      act = Map<String, dynamic>.from(j);
+    } catch (_) {
+      return;
+    }
+    connDepth++;
+    final c = Connections.find((act['app'] ?? '').toString());
+    String out;
+    String label = '🔌 ${act['app'] ?? 'connection'}';
+    if (c == null) {
+      out = 'error: there is no connection called "${act['app']}". Connected: ${Connections.list.map((x) => x.name).join(', ')}';
+    } else {
+      final what = Connections.describe(c, act);
+      var ok = Connections.autoAllowed(c, act);
+      if (!ok && mounted) {
+        ok = await showDialog<bool>(
+              context: context,
+              builder: (d) => AlertDialog(
+                title: Text('Let the AI use ${c.name}?'),
+                content: Text(what.length > 400 ? what.substring(0, 400) : what),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('No')),
+                  FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Allow')),
+                ],
+              ),
+            ) ??
+            false;
+      }
+      Policy.I.log('connect', c.name, what, ok ? 'approved' : 'denied');
+      if (!ok) {
+        out = 'The user said no.';
+      } else {
+        final o = omniFrom(providers);
+        out = await Connections.run(c, act, openUrl: o == null ? null : (u) => runPhone(o, {'action': 'open_url', 'parameters': {'url': u}}));
+      }
+      label = '🔌 ${c.name}: ${what.length > 80 ? what.substring(0, 80) : what}';
+    }
+    if (mounted) setState(() => reply.text = label);
+    _save();
+    if (mounted && !stopped) await _sendCore('[connection result]\n${out.length > 2500 ? out.substring(0, 2500) : out}', false, '🔌 result');
+  }
+
   Future<void> _afterPlayground(Msg reply, bool manual) async {
     if (manual) pgDepth = 0;
     final mm = playRx.firstMatch(reply.text);
@@ -2736,6 +2799,13 @@ class _ChatPageState extends State<ChatPage> {
                 case 'providers':
                   openProviders();
                   break;
+                case 'look':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const LookPage()));
+                  break;
+                case 'connections':
+                  final oo = omniFrom(providers);
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => ConnectionsPage(openUrl: oo == null ? null : (u) => runPhone(oo, {'action': 'open_url', 'parameters': {'url': u}}))));
+                  break;
                 case 'stick':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const StickPage()));
                   break;
@@ -2783,6 +2853,8 @@ class _ChatPageState extends State<ChatPage> {
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'call', child: ListTile(leading: Icon(Icons.call), title: Text('Offline call'))),
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
+              PopupMenuItem(value: 'connections', child: ListTile(leading: Icon(Icons.hub), title: Text('Connections'))),
+              PopupMenuItem(value: 'look', child: ListTile(leading: Icon(Icons.palette_outlined), title: Text('Look and background'))),
               PopupMenuItem(value: 'stick', child: ListTile(leading: Icon(Icons.directions_run), title: Text('Stick animator'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
