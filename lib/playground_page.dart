@@ -74,6 +74,9 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   final Map<String, String> files = {};
   String mode = 'chat';
   int nextTask = 1;
+  int nextAsk = 1;
+  bool forever = false;
+  Timer? _poll;
   bool busy = false, auto = false, _stop = false, voice = false;
   Gateway? gw;
   final input = TextEditingController();
@@ -83,11 +86,13 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   void initState() {
     super.initState();
     _load();
+    _poll = Timer.periodic(const Duration(seconds: 6), (_) => _checkInbox());
   }
 
   @override
   void dispose() {
     _stop = true;
+    _poll?.cancel();
     VoiceBox.I.stop();
     input.dispose();
     scroll.dispose();
@@ -105,6 +110,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         files.addAll(((j['files'] as Map?) ?? {}).map((k, v) => MapEntry(k.toString(), v.toString())));
         mode = (j['mode'] ?? 'chat').toString();
         nextTask = (j['nextTask'] is num) ? (j['nextTask'] as num).toInt() : 1;
+        nextAsk = (j['nextAsk'] is num) ? (j['nextAsk'] as num).toInt() : 1;
       }
     } catch (_) {}
     if (mounted) setState(() {});
@@ -114,7 +120,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     try {
       final p = await SharedPreferences.getInstance();
       final keep = msgs.length > 250 ? msgs.sublist(msgs.length - 250) : msgs;
-      await p.setString('playground_v1', jsonEncode({'msgs': keep, 'tasks': tasks, 'files': files, 'mode': mode, 'nextTask': nextTask}));
+      await p.setString('playground_v1', jsonEncode({'msgs': keep, 'tasks': tasks, 'files': files, 'mode': mode, 'nextTask': nextTask, 'nextAsk': nextAsk}));
     } catch (_) {}
   }
 
@@ -209,6 +215,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
           '[FILE: name.py]\ncomplete content\n[/FILE]  save a file in the shared workspace\n[WIKI: topic]  Wikipedia summary\n[TRENDING]  top Hacker News stories today\n'
           '[APPROVE: what you want BOSS to allow]  ask BOSS for permission before anything that spends money, contacts people or cannot be undone.\n'
           'ULTRON reviews code and posts APPROVED or REJECTED with the exact bug. Do not invent results: only report what a tool actually returned. '
+          '[ASK: question]  only when you are truly blocked and need an answer from BOSS: it sends BOSS a phone notification. Ask rarely, one clear question, and keep working on other things meanwhile.\n'
           'If you have nothing useful to add, reply exactly: PASS. Do not start with your own name.';
     }
     return 'You are ${a.name} in HYDRA, a self-running organisation of AI agents owned by BOSS (the human). Together you find what people already hate doing, '
@@ -220,7 +227,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         'no bypassing logins or bot detection; any spending, trading, contacting a person or business, first client contact, legal or financial claims, or anything '
         'irreversible must be requested from BOSS with [APPROVE: what and why] and waits for BOSS. Trading is paper-only until BOSS says otherwise. Never invent '
         'numbers: label estimates as estimates and say what evidence is missing.\n'
-        'Tags: [TASK: ...] [DONE: #id] [FILE: name]...[/FILE] [WIKI: topic] [TRENDING] [APPROVE: ...]. Keep replies under 200 words unless writing a file. '
+        'Tags: [TASK: ...] [DONE: #id] [FILE: name]...[/FILE] [WIKI: topic] [TRENDING] [APPROVE: ...] [ASK: a question for BOSS, sends a phone notification, use rarely when truly blocked]. Keep replies under 200 words unless writing a file. '
         'Move the work forward every turn; do not repeat what was already said. If you truly have nothing to add, reply exactly: PASS. Do not start with your own name.';
   }
 
@@ -277,14 +284,20 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       }
     }
     final approvals = RegExp(r'\[APPROVE:\s*([^\]]+)\]').allMatches(text).map((m) => m.group(1)!.trim()).toList();
+    final asks = RegExp(r'\[ASK:\s*([^\]]+)\]').allMatches(text).map((m) => m.group(1)!.trim()).toList();
     final wiki = RegExp(r'\[WIKI:\s*([^\]]+)\]').allMatches(text).map((m) => m.group(1)!.trim()).toList();
     final trending = text.contains('[TRENDING]');
     text = text
-        .replaceAll(RegExp(r'\[(TASK|DONE|APPROVE|WIKI|MOOD|THOUGHT):[^\]]*\]'), '')
+        .replaceAll(RegExp(r'\[(TASK|DONE|APPROVE|ASK|WIKI|MOOD|THOUGHT):[^\]]*\]'), '')
         .replaceAll('[TRENDING]', '')
         .replaceAll(RegExp(r'^\s*' + a.name + r'\s*:\s*', caseSensitive: false), '')
         .trim();
     if (text.isNotEmpty) _add(a.name, text);
+    for (final q in asks.take(1)) {
+      msgs.add({'who': a.name, 'text': q, 'kind': 'ask', 'state': 'pending', 'id': nextAsk});
+      _notify(a.name, q, nextAsk);
+      nextAsk++;
+    }
     for (final w in approvals) {
       msgs.add({'who': a.name, 'text': w, 'kind': 'approve', 'state': 'pending'});
     }
@@ -324,26 +337,128 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     }
   }
 
-  Future<void> _runAuto() async {
+  bool get _waiting => msgs.any((m) => (m['kind'] == 'approve' || m['kind'] == 'ask') && m['state'] == 'pending');
+
+  Future<void> _notify(String who, String text, int id) async {
+    try {
+      final g = gw ?? await Gateway.connect();
+      gw = g;
+      if (g == null) return;
+      await http
+          .post(Uri.parse('${g.root}/v1/ask/notify'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
+              body: jsonEncode({'who': who, 'text': text, 'id': id}))
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
+  // Answers typed into the notification's reply box arrive here.
+  Future<void> _checkInbox() async {
+    if (!mounted) return;
+    try {
+      final g = gw ?? await Gateway.connect();
+      gw = g;
+      if (g == null) return;
+      final r = await http
+          .get(Uri.parse('${g.root}/v1/ask/inbox'), headers: {'Authorization': 'Bearer ${g.apiKey}'})
+          .timeout(const Duration(seconds: 8));
+      if (r.statusCode != 200) return;
+      final list = (jsonDecode(utf8.decode(r.bodyBytes))['answers'] as List?) ?? [];
+      for (final a in list) {
+        final who = (a['who'] ?? '').toString();
+        final ans = (a['answer'] ?? '').toString().trim();
+        if (ans.isEmpty) continue;
+        for (final m in msgs) {
+          if (m['kind'] == 'ask' && m['state'] == 'pending' && m['id'] == a['id']) m['state'] = 'answered';
+        }
+        _add('BOSS', '(to $who) $ans', 'boss');
+      }
+      if (list.isNotEmpty) {
+        _save();
+        if (!busy && !auto) _tick();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _runAuto([bool nonStop = false]) async {
     if (auto) return;
     setState(() {
       auto = true;
+      forever = nonStop;
       _stop = false;
     });
-    for (var i = 0; i < 12 && !_stop && mounted; i++) {
-      // stop and wait if an approval is open: nothing risky moves without BOSS
-      if (msgs.any((m) => m['kind'] == 'approve' && m['state'] == 'pending')) {
-        _add('', 'Waiting for your decision on the approval request.', 'sys');
-        break;
+    var n = 0;
+    final cap = nonStop ? 1000 : 12;
+    var failures = 0;
+    while (n < cap && !_stop && mounted) {
+      if (_waiting) {
+        if (!nonStop) {
+          _add('', 'Waiting for your answer or decision.', 'sys');
+          break;
+        }
+        // non-stop: stay paused until BOSS answers, then carry on by itself
+        await Future.delayed(const Duration(seconds: 3));
+        continue;
       }
+      final before = msgs.length;
       await _tick();
+      n++;
+      if (msgs.length == before) {
+        failures++;
+        if (failures >= 6) {
+          _add('', 'The team has nothing more to add, so non-stop mode paused. Tell them what is next.', 'sys');
+          break;
+        }
+      } else {
+        failures = 0;
+      }
+      if (_stop) break;
+      if (msgs.isNotEmpty && msgs.last['text'].toString().startsWith('Problem:')) {
+        await Future.delayed(const Duration(seconds: 20));
+      }
       await Future.delayed(const Duration(milliseconds: 900));
     }
-    if (mounted) setState(() => auto = false);
+    if (mounted) setState(() {
+      auto = false;
+      forever = false;
+    });
+  }
+
+  Future<void> _rewind(int i) async {
+    _stop = true;
+    for (var k = 0; k < 600 && busy; k++) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
+    VoiceBox.I.stop();
+    if (!mounted || i < 0 || i >= msgs.length) return;
+    setState(() => msgs.removeRange(i, msgs.length));
+    _save();
+  }
+
+  Future<void> _edit(Map<String, dynamic> m) async {
+    final i = msgs.indexOf(m);
+    if (i < 0) return;
+    final t = m['text'].toString();
+    await _rewind(i);
+    if (!mounted) return;
+    setState(() {
+      input.text = t.replaceFirst(RegExp(r'^\(to [^)]*\) '), '');
+      input.selection = TextSelection.collapsed(offset: input.text.length);
+    });
+  }
+
+  Future<void> _retry(Map<String, dynamic> m) async {
+    final i = msgs.indexOf(m);
+    if (i < 0) return;
+    await _rewind(i);
+    if (mounted) _tick();
   }
 
   void _boss(String t) {
     if (t.trim().isEmpty) return;
+    for (final m in msgs) {
+      if (m['kind'] == 'ask' && m['state'] == 'pending') m['state'] = 'answered';
+    }
     _add('BOSS', t.trim(), 'boss');
     input.clear();
     _save();
@@ -462,6 +577,23 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         ),
       );
     }
+    if (kind == 'ask') {
+      final pend = m['state'] == 'pending';
+      return Card(
+        color: const Color(0xFF1F2B33),
+        margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${m['who']} has a question for you', style: TextStyle(color: _color(m['who'].toString()), fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            SelectableText(m['text'].toString()),
+            const SizedBox(height: 6),
+            Text(pend ? 'Sent to your phone as a notification. Answer there or type below.' : 'Answered.', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+          ]),
+        ),
+      );
+    }
     final who = m['who'].toString();
     final boss = who == 'BOSS';
     return Align(
@@ -475,6 +607,31 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
           Text(who, style: TextStyle(color: _color(who), fontWeight: FontWeight.bold, fontSize: 12)),
           const SizedBox(height: 2),
           SelectableText(m['text'].toString()),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.copy, size: 16), tooltip: 'Copy', onPressed: () => Clipboard.setData(ClipboardData(text: m['text'].toString()))),
+            if (boss)
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.edit_outlined, size: 16), tooltip: 'Edit and resend', onPressed: () => _edit(m))
+            else ...[
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.volume_up, size: 16), tooltip: 'Read aloud', onPressed: () => VoiceBox.I.enqueue(m['text'].toString(), who.toLowerCase())),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(m['vote'] == 1 ? Icons.thumb_up : Icons.thumb_up_outlined, size: 16),
+                onPressed: () {
+                  setState(() => m['vote'] = m['vote'] == 1 ? 0 : 1);
+                  _save();
+                },
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(m['vote'] == -1 ? Icons.thumb_down : Icons.thumb_down_outlined, size: 16),
+                onPressed: () {
+                  setState(() => m['vote'] = m['vote'] == -1 ? 0 : -1);
+                  _save();
+                },
+              ),
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.refresh, size: 16), tooltip: 'Try this turn again', onPressed: () => _retry(m)),
+            ],
+          ]),
         ]),
       ),
     );
@@ -508,9 +665,11 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         child: Row(children: [
           OutlinedButton(onPressed: busy || auto ? null : _tick, child: const Text('Next turn')),
           const SizedBox(width: 8),
-          if (!auto)
-            FilledButton.tonal(onPressed: busy ? null : _runAuto, child: const Text('Run (12 turns)'))
-          else
+          if (!auto) ...[
+            FilledButton.tonal(onPressed: busy ? null : () => _runAuto(), child: const Text('Run 12')),
+            const SizedBox(width: 8),
+            FilledButton(onPressed: busy ? null : () => _runAuto(true), child: const Text('Non-stop')),
+          ] else
             FilledButton(onPressed: () => setState(() => _stop = true), child: const Text('Stop')),
         ]),
       ),

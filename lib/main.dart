@@ -575,7 +575,7 @@ const presets = <String, List<String>>{
   'Rewind': ['https://api.rewind.ai/v1', 'qwen/qwen3.5-9b'],
   'OpenRouter': ['https://openrouter.ai/api/v1', 'openrouter/auto'],
   'OpenAI': ['https://api.openai.com/v1', 'gpt-4o'],
-  'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-2.5-flash'],
+  'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-3.5-flash-lite'],
   'OpenRouter free vision': ['https://openrouter.ai/api/v1', 'qwen/qwen2.5-vl-32b-instruct:free'],
   'NVIDIA (free, vision)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
   'NVIDIA (free, strongest)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b'],
@@ -619,107 +619,6 @@ class _Verdict {
   final String message;
   final int? cooldownSecs;
   _Verdict(this.message, {this.cooldownSecs});
-}
-
-// ---------------------------------------------------------------- AI world (read-only visualization)
-// Purely cosmetic: reads existing Provider state and, if OMNILINK is linked, polls GET /agents
-// (same read-only call runAgent uses for "list") just to show real agent names. Makes no other
-// network calls and never affects send/fallback logic.
-class WorldPage extends StatefulWidget {
-  final List<Provider> providers;
-  const WorldPage({super.key, required this.providers});
-  @override
-  State<WorldPage> createState() => _WorldPageState();
-}
-
-class _WorldPageState extends State<WorldPage> {
-  late final Timer _tick;
-  List<String> agentNames = [];
-  bool agentsLoading = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted) return;
-      setState(() {});
-      _refreshAgents();
-    });
-    _refreshAgents();
-  }
-
-  @override
-  void dispose() {
-    _tick.cancel();
-    super.dispose();
-  }
-
-  Future<void> _refreshAgents() async {
-    final o = omniFrom(widget.providers);
-    if (o == null || agentsLoading) return;
-    agentsLoading = true;
-    try {
-      final r = await http
-          .get(Uri.parse('${o.base}/agents'), headers: {'Authorization': 'Bearer ${o.key}'})
-          .timeout(const Duration(seconds: 8));
-      if (r.statusCode == 200) {
-        final j = jsonDecode(utf8.decode(r.bodyBytes));
-        final ids = ((j['data'] ?? []) as List).map((e) => e['id'].toString()).toList();
-        if (mounted) setState(() => agentNames = ids);
-      }
-    } catch (_) {
-      // best-effort only; the world still shows providers if agents can't be reached
-    }
-    agentsLoading = false;
-  }
-
-  String _statusOf(Provider p) {
-    if (p.onCooldown) return 'asleep';
-    final last = p.lastUsed;
-    if (last != null && DateTime.now().difference(last).inSeconds < 10) return 'working';
-    return 'idle';
-  }
-
-  Widget _house(String name, String subtitle, String emoji) => Card(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Text(emoji, style: const TextStyle(fontSize: 40)),
-            const SizedBox(height: 8),
-            Text(name, style: const TextStyle(fontWeight: FontWeight.bold), textAlign: TextAlign.center),
-            Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.grey), textAlign: TextAlign.center),
-          ]),
-        ),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    final hasOmni = omniFrom(widget.providers) != null;
-    return Scaffold(
-      appBar: AppBar(title: const Text('AI World')),
-      body: (widget.providers.isEmpty && agentNames.isEmpty)
-          ? const Center(child: Text('No providers or agents linked yet.'))
-          : GridView.count(
-              crossAxisCount: 2,
-              padding: const EdgeInsets.all(12),
-              childAspectRatio: 0.9,
-              children: [
-                for (final p in widget.providers)
-                  _house(
-                    p.name,
-                    _statusOf(p) == 'asleep'
-                        ? 'sleeping${p.cooldownUntil != null ? ' · back in ${p.cooldownUntil!.difference(DateTime.now()).inSeconds.clamp(0, 999)}s' : ''}'
-                        : (_statusOf(p) == 'working' ? 'working — expanding the world' : 'idle, waiting'),
-                    _statusOf(p) == 'asleep' ? '🏠💤' : (_statusOf(p) == 'working' ? '🏗️✨' : '🏠'),
-                  ),
-                if (hasOmni)
-                  for (final a in agentNames) _house(a, 'on the team · reachable via OMNILINK', '🤖🏡'),
-                if (hasOmni && agentNames.isEmpty)
-                  _house('Team', 'no agents found yet (try "list" or check OMNILINK)', '❔🏡'),
-              ],
-            ),
-    );
-  }
 }
 
 class App extends StatelessWidget {
@@ -2344,6 +2243,57 @@ class _ChatPageState extends State<ChatPage> {
     client?.close();
   }
 
+  // Cuts the chat back to just before message [i], stopping a running reply first.
+  Future<void> _rewindTo(int i) async {
+    if (busy) {
+      stop();
+      for (var k = 0; k < 30 && busy; k++) {
+        await Future.delayed(const Duration(milliseconds: 100));
+      }
+      tts.stop();
+      player.stop();
+    }
+    if (!mounted || i < 0 || i >= msgs.length) return;
+    setState(() => msgs.removeRange(i, msgs.length));
+    _save();
+  }
+
+  Future<void> editMsg(Msg m) async {
+    final i = msgs.indexWhere((x) => identical(x, m));
+    if (i < 0) return;
+    final txt = m.shown.isNotEmpty ? m.text : m.text;
+    await _rewindTo(i);
+    if (!mounted) return;
+    setState(() {
+      ctrl.text = m.shown.isNotEmpty && m.text.contains('[Attached file') ? m.text.split('\n\n[Attached file').first : txt;
+      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+    });
+  }
+
+  Future<void> retryMsg(Msg m) async {
+    final i = msgs.indexWhere((x) => identical(x, m));
+    if (i < 1) return;
+    final um = msgs[i - 1];
+    if (um.role != 'user') return;
+    final t = um.text;
+    final label = um.shown;
+    final imgs = List<String>.of(um.images);
+    await _rewindTo(i - 1);
+    if (!mounted) return;
+    _nextImgs = imgs;
+    await _sendCore(t, false, label);
+  }
+
+  void vote(Msg m, int v) {
+    setState(() => m.vote = m.vote == v ? 0 : v);
+    _save();
+  }
+
+  void shareMsg(Msg m) {
+    Clipboard.setData(ClipboardData(text: m.text));
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied. Paste it into any app to share.')));
+  }
+
   Future<void> pickImage() async {
     final f = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 1600);
     if (f == null) return;
@@ -2651,14 +2601,36 @@ class _ChatPageState extends State<ChatPage> {
           MarkdownBody(data: shownText.isEmpty ? '...' : shownText, selectable: true),
           if (!me && m.via.isNotEmpty && m.text.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 4), child: Text(m.via, style: const TextStyle(fontSize: 10, color: Colors.grey))),
-          if (!me && m.text.isNotEmpty)
-            Row(mainAxisSize: MainAxisSize.min, children: [
-              IconButton(
-                icon: const Icon(Icons.copy, size: 18),
-                onPressed: () => Clipboard.setData(ClipboardData(text: m.text)),
+          if (me && m.text.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                tooltip: 'Edit and resend',
+                onPressed: () => editMsg(m),
               ),
-              IconButton(icon: const Icon(Icons.volume_up, size: 18), onPressed: () => speak(m.text, who: VoiceBox.whoFrom(m.via))),
+            ),
+          if (!me && m.text.isNotEmpty)
+            Wrap(children: [
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.copy, size: 18), tooltip: 'Copy', onPressed: () => Clipboard.setData(ClipboardData(text: m.text))),
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.ios_share, size: 18), tooltip: 'Share', onPressed: () => shareMsg(m)),
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.volume_up, size: 18), tooltip: 'Read aloud', onPressed: () => speak(m.text, who: VoiceBox.whoFrom(m.via))),
               IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(m.vote == 1 ? Icons.thumb_up : Icons.thumb_up_outlined, size: 18),
+                tooltip: 'Good answer',
+                onPressed: () => vote(m, 1),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(m.vote == -1 ? Icons.thumb_down : Icons.thumb_down_outlined, size: 18),
+                tooltip: 'Bad answer',
+                onPressed: () => vote(m, -1),
+              ),
+              IconButton(visualDensity: VisualDensity.compact, icon: const Icon(Icons.refresh, size: 18), tooltip: 'Try again', onPressed: () => retryMsg(m)),
+              IconButton(
+                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.compress, size: 18),
                 tooltip: 'Shorten',
                 onPressed: busy ? null : () => shorten(m),
@@ -2802,9 +2774,6 @@ class _ChatPageState extends State<ChatPage> {
                 case 'phone':
                   openPhoneMenu();
                   break;
-                case 'world':
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => WorldPage(providers: providers)));
-                  break;
               }
             },
             itemBuilder: (_) => const [
@@ -2822,7 +2791,6 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
               PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory and Files'))),
               PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),
-              PopupMenuItem(value: 'world', child: ListTile(leading: Icon(Icons.villa_outlined), title: Text('AI World'))),
               PopupMenuItem(value: 'backup', child: ListTile(leading: Icon(Icons.save_alt), title: Text('Backup and restore'))),
               PopupMenuItem(value: 'settings', child: ListTile(leading: Icon(Icons.settings), title: Text('Settings'))),
             ],
