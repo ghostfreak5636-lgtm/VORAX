@@ -20,6 +20,7 @@ import 'call_page.dart';
 import 'local_models_page.dart';
 import 'smart_routing_page.dart';
 import 'playground_page.dart';
+import 'stick_page.dart';
 import 'game_page.dart';
 import 'sim_page.dart';
 import 'workshop_page.dart';
@@ -2735,6 +2736,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'providers':
                   openProviders();
                   break;
+                case 'stick':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const StickPage()));
+                  break;
                 case 'playground':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const PlaygroundPage()));
                   break;
@@ -2779,6 +2783,7 @@ class _ChatPageState extends State<ChatPage> {
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'call', child: ListTile(leading: Icon(Icons.call), title: Text('Offline call'))),
               PopupMenuItem(value: 'voice', child: ListTile(leading: Icon(Icons.record_voice_over), title: Text('Voice'))),
+              PopupMenuItem(value: 'stick', child: ListTile(leading: Icon(Icons.directions_run), title: Text('Stick animator'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
               PopupMenuItem(value: 'tasks', child: ListTile(leading: Icon(Icons.schedule), title: Text('Scheduled tasks'))),
