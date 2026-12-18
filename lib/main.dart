@@ -105,7 +105,7 @@ const computerNote = '\n\nYou can use the user\'s Windows laptop. Every action w
     'write_file {"path":"..","content":".."}, read_file {"path":".."}, list_files {}, open_file {"path":"Game.rbxlx"}.\n'
     'ROBLOX: do not type code into Studio. Write a Rojo project with write_files (a default.project.json plus src/ folders of .lua files), then install_rojo {} once, then rojo_build {"project":"Game/default.project.json","out":"Game.rbxlx"}, then open_file {"path":"Game.rbxlx"} which opens it in Roblox Studio. Then take a screenshot to check. '
     'Paid random rewards on Roblox must show their odds to players, so put the drop rates on screen.\n'
-    'Never claim an action happened unless you have its result. After each result decide the next step yourself and keep going until the job is done; only stop to ask when you truly need the user. Never type passwords. Do only what the user asked.';
+    'Never claim an action happened unless you have its result. A result that says ACTION FAILED means nothing happened. After write_files, run list_files to confirm before you say the files exist. After each result decide the next step yourself and keep going until the job is done; only stop to ask when you truly need the user. Never type passwords. Do only what the user asked.';
 
 final computerRx = RegExp(r'```computer\s*([\s\S]*?)```');
 double compScale = 1.0;
@@ -1942,7 +1942,7 @@ class _ChatPageState extends State<ChatPage> {
       Policy.I.log('computer', type, short, 'blocked');
       if (mounted) setState(() => reply.shown = '💻 $type: blocked by your rules');
       _save();
-      if (mounted && !stopped) await _sendCore('[computer result]\nerror: blocked, the user\'s rules do not allow this', false, '💻 computer result');
+      if (mounted && !stopped) await _sendCore('[computer result]\nACTION FAILED, nothing was done: the user\'s rules do not allow this. Do not say it worked.', false, '💻 computer result');
       return;
     }
     final r = await runComputer(helperUrl, helperKey, act, () async {
@@ -1964,7 +1964,7 @@ class _ChatPageState extends State<ChatPage> {
     Policy.I.log('computer', type, short, r['error'] != null ? 'failed' : (v == Policy.ask ? 'approved' : 'auto'));
     String text;
     if (r['error'] != null) {
-      text = 'error: ${r['error']}';
+      text = 'ACTION FAILED, nothing was done. Reason: ${r['error']}\nDo not say it worked. Tell the user plainly what failed, then fix it or try another way.';
     } else if (type == 'screenshot' && r['image_png_b64'] is String) {
       final sw = (r['screen_width'] is num) ? (r['screen_width'] as num).toDouble() : 0.0;
       final iw = (r['image_width'] is num) ? (r['image_width'] as num).toDouble() : 0.0;
