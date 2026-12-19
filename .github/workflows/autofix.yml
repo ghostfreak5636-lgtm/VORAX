@@ -104,12 +104,33 @@ jobs:
               sys.exit(0)
 
           # ---- AI providers, tried in order
+          def gemini_models(key):
+              # Never trust a hard-coded model name: models get retired. Ask Google which ones this key can use now.
+              pref = os.environ.get('AUTOFIX_GEMINI_MODEL', '').strip()
+              if pref:
+                  return [pref]
+              found = []
+              try:
+                  req = urllib.request.Request('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+                                               headers={'x-goog-api-key': key, 'User-Agent': 'vision-autofix/1.0'})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      for m in json.loads(r.read().decode('utf-8')).get('models', []):
+                          n = m.get('name', '').replace('models/', '')
+                          if n.startswith('gemini') and 'flash' in n and 'generateContent' in m.get('supportedGenerationMethods', []) \
+                                  and not any(b in n for b in ('image', 'tts', 'embed', 'live', 'audio', 'lite', 'robotics', 'computer')):
+                              found.append(n)
+              except Exception as e:
+                  print('could not list Gemini models:', type(e).__name__)
+              found.sort(key=lambda n: (0 if n.endswith('-latest') else 1, 'preview' in n or 'exp' in n, n))
+              # a few candidates: ask() skips any that answers 404, 403 or 429 and moves on to the next one
+              return found[:3] or ['gemini-flash-latest']
+
           def providers():
               out = []
               k = os.environ.get('GEMINI_API_KEY', '').strip()
               if k:
-                  out.append(('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', k,
-                              os.environ.get('AUTOFIX_GEMINI_MODEL', '').strip() or 'gemini-3.8-flash'))
+                  for gm in gemini_models(k):
+                      out.append(('gemini', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', k, gm))
               k = os.environ.get('GROQ_API_KEY', '').strip()
               if k:
                   out.append(('groq', 'https://api.groq.com/openai/v1/chat/completions', k,
