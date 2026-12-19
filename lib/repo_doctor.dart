@@ -295,8 +295,10 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
       if (excerpt.length > 7000) excerpt = excerpt.substring(excerpt.length - 7000);
       logText = excerpt;
       final errLine = errIdx >= 0 ? lines[errIdx].replaceFirst('##[error]', '').trim() : '(no error line found, showing the end of the log)';
-      final near = _hits(excerpt);
-      final rest = [...lines.sublist(0, startI), ...lines.sublist(endI)].join('\n');
+      // Only the last lines count as the cause; matches further up the log are warnings from earlier steps.
+      final tailStart = endI > 8 ? endI - 8 : 0;
+      final near = _hits(lines.sublist(tailStart, endI).join('\n'));
+      final rest = [...lines.sublist(0, tailStart), ...lines.sublist(endI)].join('\n');
       final earlier = _hits(rest).where((h) => !near.contains(h)).toList();
       final b = StringBuffer();
       b.writeln('Run: ${run['name']} #${run['run_number']} (${run['created_at']})');

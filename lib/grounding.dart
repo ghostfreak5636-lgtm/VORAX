@@ -22,9 +22,12 @@ class Guard {
   // "I fixed", "it is deployed", "the build passed", "views ... 1200"
   static final RegExp _did = RegExp(
       r"\b(?:i|we|it|they)(?:'ve| have| has| had|'s)?\s+(?:just |already |successfully |now )?(?:fixed|patched|deployed|uploaded|pushed|committed|tested|verified|confirmed|published|merged|resolved|updated|rendered|ran|run|checked|reviewed|analy[sz]ed)\b"
-      r"|\b(?:is|are|was|now)\s+(?:fixed|resolved|working|live|deployed|uploaded|passing|green|verified)\b"
-      r"|\b(?:build|run|workflow|pipeline|upload|test|tests|job)\s+(?:has\s+|have\s+)?(?:passed|succeeded|went through|completed successfully)\b"
-      r"|\b(?:analytics|channel stats|retention|watch time|subscribers|views)\b[^.\n]{0,80}\d",
+      r"|\b(?:is|are|was|now|all|been|got)\s+(?:fixed|resolved|working|live|deployed|uploaded|passing|green|verified|done|sorted|finished|complete|completed)\b(?!\s+by\b)"
+      r"|\b(?:build|run|workflow|pipeline|upload|test|tests|job)\s+(?:has\s+|have\s+)?(?:passed|succeeded|went through|completed successfully|went green|is green)\b"
+      r"|\b(?:went|goes|turned)\s+(?:green|live)\b"
+      r"|(?:^|[.!?]\s+)(?:all\s+)?(?:fixed|done|sorted|deployed|uploaded|pushed|patched)(?:\s+it)?\b"
+      r"|\b(?:analytics|channel stats|retention|watch time|subscribers|views)\b[^.\n]{0,80}\d"
+      r"|\b(?:gemini|google|youtube|github|openai|api|whisper|ffmpeg)\b[^.\n]{0,60}\b(?:deprecated|retired|discontinued|renamed|removed|banned|now requires)\b",
       caseSensitive: false);
 
   // An honest hedge cancels the claim check.
