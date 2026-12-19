@@ -26,6 +26,7 @@ class Guard {
       r"|\b(?:build|run|workflow|pipeline|upload|test|tests|job)\s+(?:has\s+|have\s+)?(?:passed|succeeded|went through|completed successfully|went green|is green)\b"
       r"|\b(?:went|goes|turned)\s+(?:green|live)\b"
       r"|(?:^|[.!?]\s+)(?:all\s+)?(?:fixed|done|sorted|deployed|uploaded|pushed|patched)(?:\s+it)?\b"
+      r"|[✅✔☑]\s*\**\s*(?:deployed|shipped|merged|released|completed|live|done|passed|fixed|verified|success\w*)"
       r"|\b(?:analytics|channel stats|retention|watch time|subscribers|views)\b[^.\n]{0,80}\d"
       r"|\b(?:gemini|google|youtube|github|openai|api|whisper|ffmpeg)\b[^.\n]{0,60}\b(?:deprecated|retired|discontinued|renamed|removed|banned|now requires)\b",
       caseSensitive: false);
@@ -38,6 +39,9 @@ class Guard {
   // Names of AI models with a version, and numbers with a unit: the things that get invented most.
   static final RegExp _model = RegExp(r"\b(?:gemini|gpt|claude|llama|qwen|gemma|mistral|deepseek|grok)[-a-z0-9.]*\d[-a-z0-9.]*\b", caseSensitive: false);
   static final RegExp _stat = RegExp(r"\b\d[\d,.]*\s?[km]?\s?(?:views|subs|subscribers|likes|watch hours|usd|dollars|rand|zar)\b", caseSensitive: false);
+
+  // Version numbers such as v2.3.1 or 1.8.0 are invented as often as model names.
+  static final RegExp _ver = RegExp(r"\bv\d+(?:\.\d+){1,3}\b|\b\d+\.\d+\.\d+\b", caseSensitive: false);
 
   static bool muted(String who) => (strikes[who] ?? 0) >= 3;
 
@@ -67,6 +71,10 @@ class Guard {
       if (!srcText.contains(t)) unsourced.add(t);
     }
     for (final m in _stat.allMatches(text)) {
+      final t = m.group(0)!.toLowerCase().trim();
+      if (!srcText.contains(t)) unsourced.add(t);
+    }
+    for (final m in _ver.allMatches(text)) {
       final t = m.group(0)!.toLowerCase().trim();
       if (!srcText.contains(t)) unsourced.add(t);
     }

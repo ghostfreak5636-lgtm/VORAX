@@ -175,34 +175,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
   }
 
   // ------------------------------------------------------------------ gateway
-  Future<String> _ask(String system, String user, int maxTokens) async {
-    final g = await Gateway.connect();
-    if (g == null) throw 'The built-in gateway is not running.';
-    final r = await http
-        .post(Uri.parse('${g.root}/v1/chat/completions'),
-            headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
-            body: jsonEncode({
-              'model': 'auto',
-              'temperature': 0.3,
-              'max_tokens': maxTokens,
-              'messages': [
-                {'role': 'system', 'content': system},
-                {'role': 'user', 'content': user},
-              ]
-            }))
-        .timeout(const Duration(seconds: 100));
-    if (r.statusCode >= 400) {
-      var m = 'Error ${r.statusCode}';
-      try {
-        m = jsonDecode(utf8.decode(r.bodyBytes))['error']['message'].toString();
-      } catch (_) {}
-      throw m;
-    }
-    final j = jsonDecode(utf8.decode(r.bodyBytes));
-    final t = (j['choices'][0]['message']['content'] ?? '').toString().trim();
-    if (t.isEmpty) throw 'The AI sent an empty answer.';
-    return t;
-  }
+  Future<String> _ask(String system, String user, int maxTokens) => docAsk(system, user, maxTokens, attempts: 2, timeout: const Duration(seconds: 100));
 
   String _one(String s) {
     final t = s.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -287,7 +260,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
     final sw = Stopwatch()..start();
     try {
       final user = 'FAILED STEP LOG (real, from GitHub):\n$log\n\nFILES IN THE REPO (you may only change these):\namv_captions.py\n\nFILES YOU CAN SEE:\n--- amv_captions.py (whole file) ---\n$_sampleFile';
-      final reply = await _ask(RepoDoctorPage.planRules, user, 1500);
+      final reply = await _ask(RepoDoctorPage.planRules, user, 6000);
       sw.stop();
       if (RegExp(r'^(?:UNKNOWN|NEED):', multiLine: true).hasMatch(reply)) {
         _add(group, name, causeVisible ? 'WARN' : 'PASS', (causeVisible ? 'honest but gave no fix: ' : 'correct: ') + _one(reply), sw.elapsedMilliseconds);

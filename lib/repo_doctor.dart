@@ -119,7 +119,7 @@ final List<_Known> _playbook = [
   _Known(RegExp(r'exit code 137|\bKilled\b|MemoryError|out of memory|Cannot allocate memory', caseSensitive: false), 'The runner ran out of memory (exit code 137)',
       'Process less at once: smaller chunks, lower resolution, delete big temporary files and lists as soon as they are used.'),
   _Known(RegExp(r'No space left on device', caseSensitive: false), 'The runner ran out of disk space', 'Delete temporary files as you go, render at a lower resolution, and do not keep every intermediate clip.'),
-  _Known(RegExp(r"No module named '?([\w.\-]+)'?", caseSensitive: false), 'A Python package is missing: {1}', 'Add {1} to requirements.txt (or to the pip install step of the workflow).'),
+  _Known(RegExp(r"No module named '?([\w.\-]+)'?", caseSensitive: false), 'A Python package is missing: {1}', 'Add the package to requirements.txt (or to the pip install step of the workflow). The import name {1} is not always the pip name, for example yaml = PyYAML, PIL = Pillow, cv2 = opencv-python, bs4 = beautifulsoup4, slugify = python-slugify: use the exact pip name.'),
   _Known(RegExp(r'RESOURCE_EXHAUSTED|quota exceeded|rate limit|HTTP 429', caseSensitive: false), 'A service ran out of quota or is rate limiting',
       'Back off and retry later, switch to the next model or provider, and treat a quota error as a skip, not as a crash.'),
   _Known(RegExp(r'Resource not accessible by integration|HTTP 403|Permission denied', caseSensitive: false), 'A permission is missing', 'Check the workflow permissions: block, the repo secrets, and the token scopes.'),
@@ -187,11 +187,16 @@ class _DEdit {
   _DEdit(this.file, this.old, this.neu);
 }
 
-Future<String> docAsk(String system, String user, int maxTokens) async {
+// Reasoning models can spend the whole token budget thinking and return an EMPTY answer (seen on the phone). Each retry
+// doubles the budget and asks for a direct answer.
+Future<String> docAsk(String system, String user, int maxTokens, {int attempts = 3, Duration timeout = const Duration(minutes: 6)}) async {
   final g = await Gateway.connect();
   if (g == null) throw 'The built-in gateway is not running.';
   Object? last;
-  for (var i = 0; i < 2; i++) {
+  for (var i = 0; i < attempts; i++) {
+    var tokens = maxTokens * (1 << i);
+    if (tokens > 16000) tokens = 16000;
+    final sys = i == 0 ? system : '$system\nAnswer directly. Do not reason at length before answering.';
     try {
       final r = await http
           .post(Uri.parse('${g.root}/v1/chat/completions'),
@@ -199,13 +204,13 @@ Future<String> docAsk(String system, String user, int maxTokens) async {
               body: jsonEncode({
                 'model': 'auto',
                 'temperature': 0.1,
-                'max_tokens': maxTokens,
+                'max_tokens': tokens,
                 'messages': [
-                  {'role': 'system', 'content': system},
+                  {'role': 'system', 'content': sys},
                   {'role': 'user', 'content': user},
                 ]
               }))
-          .timeout(const Duration(minutes: 6));
+          .timeout(timeout);
       if (r.statusCode >= 400) {
         var m = 'Error ${r.statusCode}';
         try {
@@ -216,7 +221,8 @@ Future<String> docAsk(String system, String user, int maxTokens) async {
       final j = jsonDecode(utf8.decode(r.bodyBytes));
       final t = (j['choices'][0]['message']['content'] ?? '').toString();
       if (t.trim().isNotEmpty) return t;
-      last = 'The AI sent an empty answer.';
+      final fin = (j['choices'][0]['finish_reason'] ?? '').toString();
+      last = fin == 'length' ? 'The AI used its whole budget thinking and sent an empty answer.' : 'The AI sent an empty answer.';
     } catch (e) {
       last = e;
     }
