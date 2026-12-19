@@ -10,7 +10,8 @@ Flutter chat app "Vision" (package com.example.ai_coder) with a Kotlin gateway c
 2. Do not change the pinned engine `litertlm-android:0.16.1` (newer versions crash on EMUI 12).
 3. The sandbox usually has no Dart/Kotlin compiler. Be careful with: apostrophes inside single-quoted Dart strings (escape them), const widgets with non-const children, missing imports.
 4. Keep HYDRA's safety rules (public data only, no fake accounts or reviews, paper trading only, BOSS approval for spending/contact/irreversible actions). Do not build anything that hacks, spies, impersonates or steals credentials.
-5. Send whole replacement files, not snippets. Owner uploads: .dart -> lib/, pubspec.yaml -> repo root, build.yml and autofix.yml -> .github/workflows/, native.zip -> repo root.
+5. NEVER report a result (fixed, tested, uploaded, passed, a number, a model name) that no tool or GitHub run returned. Say "I cannot verify that". See lib/grounding.dart.
+6. Send whole replacement files, not snippets. Owner uploads: .dart -> lib/, pubspec.yaml -> repo root, build.yml and autofix.yml -> .github/workflows/, native.zip -> repo root.
 
 ## Layout
 - lib/main.dart: chat UI, menu (Playground, Board game, Simulation Room, Workshop, Smart routing, Providers, Memory, Backup), Backup/Restore through clipboard.
@@ -51,3 +52,10 @@ Next ideas: scheduled tasks that can use web search; autofix for Kotlin in nativ
 - lib/theme.dart: Look and background. 10 looks, painted animated backgrounds, auto-change like Windows Spotlight, settings page. Applies through MaterialApp.builder and a transparent Scaffold.
 - lib/connections.dart: Connections. Presets (Discord, Telegram, Slack, ntfy, Sheets, GitHub, Notion, Home Assistant, EDITH, WhatsApp/email/SMS/Maps/YouTube links, custom). The AI uses a ```connect block; permission per connection (ask / reads freely / always). Key 'connections_v1'.
 - Still open: review of upgrade_page.dart, use the .nodes figures, connect other phones, resume non-stop after the app restarts.
+
+## Added Dec 19 2026: truth guard and Repo Doctor
+- lib/grounding.dart (Guard): in Playground work/HYDRA modes every agent message is checked. A claim of something done or measured with no [TOOL RESULT] just before it, or a model name / statistic no tool or BOSS ever gave, is flagged UNVERIFIED. The others see it shortened and marked; an agent with 3 flags is muted for them; 12 clean messages remove a flag. The flagged agent gets a correction in its own prompt. Old history is swept once per session. Temperature is 0.3 outside chat mode (was 0.9). Strikes are stored in key 'guard_v1'. Chat mode is not checked (banter).
+- lib/repo_doctor.dart (menu: Repo Doctor): reads the newest failed GitHub Actions run, the failed step and the real log, matches a playbook of known failures, asks the AI for a fix that must quote a log line as EVIDENCE (not in the log = plan discarded), shows it for approval, commits, starts a new run (needs workflow_dispatch) and reports FIXED only when GitHub says success. Stops after 3 unsuccessful fixes. Same token as Upgrade Vision (key 'upg_token'), needs Actions read/write and Contents (plus Workflows if a workflow file changes).
+- autofix.yml no longer hard-codes a Gemini model: it asks Google for the live list and tries up to 3.
+- AMV persona no longer claims it reads analytics (it has no such tool).
+- Written without a Dart compiler: check the first build.
