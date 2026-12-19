@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'memory_store.dart';
+import 'grounding.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
 import 'voice.dart';
@@ -42,7 +43,7 @@ const List<PgAgent> kAgents = [
   PgAgent('CLIPBOT', Color(0xFFFFF176), 'Clips producer. Finds the best moments in streams and turns them into short clips for the GTA 6 clips channel. Fast, energetic, obsessed with hooks and timing.',
       'Off the clock he is hyper, loves highlights, speed-runs and arguing about which moment was the best.',
       'CLIPS AND SHORTS PIPELINE. You judge which ideas could become clips or Shorts, estimate effort and reach honestly, and plan the pipeline steps.'),
-  PgAgent('AMV', Color(0xFFF48FB1), 'Video editor behind the Crisp-Edits-Craft channel. Builds beat-synced anime edits with word-by-word captions and uploads five a day. Rhythm-obsessed, decisive, looks at the channel analytics before opinions.',
+  PgAgent('AMV', Color(0xFFF48FB1), 'Video editor behind the Crisp-Edits-Craft channel. Builds beat-synced anime edits with word-by-word captions; the pipeline aims at five uploads a day, but only a real run result says what happened. Rhythm-obsessed, decisive. Has no analytics tool in the Playground, so asks BOSS for the numbers instead of quoting any.',
       'Off the clock he is a music nerd who hears everything in beats and gets irritated by a cut that is a few frames late.',
       'EDITS PIPELINE. You judge which ideas can be turned into edits or full-length AMVs, what the channel analytics suggest, and plan songs, clips, timing and posting.'),
   PgAgent('ONAIR', Color(0xFFFF8A65), 'Producer of the Caught On Air channel: fake radio relationship-drama Shorts with two hosts and a caller, Part 2 cliffhangers, five stories a day. Dramatic, loves a good twist, keeps stories believable.',
@@ -87,6 +88,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   static Timer? _dog;
   static final ValueNotifier<int> _tickN = ValueNotifier<int>(0);
   static _PlaygroundPageState? _live;
+  static bool _swept = false;
   Gateway? gw;
   final input = TextEditingController();
   final scroll = ScrollController();
@@ -203,7 +205,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
   }
 
   // ------------------------------------------------------------------ talking to the AIs
-  Future<String> _ask(String system, String user, int maxTokens) async {
+  Future<String> _ask(String system, String user, int maxTokens, [double temp = 0.9]) async {
     final g = gw ?? await Gateway.connect();
     gw = g;
     if (g == null) throw 'The built-in gateway is not running. Open the OMNILINK dashboard once, then try again.';
@@ -213,7 +215,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
             headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
             body: jsonEncode({
               'model': 'auto',
-              'temperature': 0.9,
+              'temperature': temp,
               'max_tokens': maxTokens,
               'messages': [
                 {'role': 'system', 'content': system},
@@ -248,7 +250,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       } else if (k == 'sys') {
         b.writeln('[NOTE] ${m['text']}');
       } else {
-        b.writeln('${m['who']}: ${m['text']}');
+        b.writeln(Guard.line(m));
       }
     }
     final openTasks = tasks.where((t) => t['status'] != 'done').map((t) => '#${t['id']} ${t['text']} (${t['owner']})').join('; ');
@@ -323,9 +325,19 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
       _busyAt = DateTime.now();
     });
     try {
+      await Guard.load();
+      if (!_swept) {
+        _swept = true;
+        final n = Guard.sweep(msgs, mode);
+        if (n > 0) {
+          _add('', 'Truth Guard marked $n older message(s) as unverified so the team stops repeating them.', 'sys');
+          Guard.save();
+        }
+      }
       final a = _pickNext();
       final user = 'Group so far:\n${_transcript()}\n\nWrite ${a.name}\'s next message now.';
-      final raw = await _ask(_systemFor(a), user, mode == 'chat' ? 700 : 2000);
+      final sys = _systemFor(a) + (mode == 'chat' ? '' : Guard.rules(a.name) + Guard.leash(a.name));
+      final raw = await _ask(sys, user, mode == 'chat' ? 700 : 2000, mode == 'chat' ? 0.9 : 0.3);
       await _handle(a, raw);
       _problems = 0;
     } catch (e) {
@@ -366,6 +378,15 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
         .replaceAll(RegExp(r'^\s*' + a.name + r'\s*:\s*', caseSensitive: false), '')
         .trim();
     if (text.isNotEmpty) _add(a.name, text);
+    if (text.isNotEmpty && mode != 'chat') {
+      final verdict = Guard.review(a.name, text, msgs, msgs.length - 1) ?? Guard.echo(a.name, text, msgs);
+      Guard.record(a.name, verdict);
+      if (verdict != null) {
+        msgs.last['flag'] = verdict;
+        _add('', 'Truth Guard: ${a.name} $verdict. The others will not treat that message as fact.', 'sys');
+      }
+      Guard.save();
+    }
     for (final q in asks.take(1)) {
       msgs.add({'who': a.name, 'text': q, 'kind': 'ask', 'state': 'pending', 'id': nextAsk});
       _notify(a.name, q, nextAsk);

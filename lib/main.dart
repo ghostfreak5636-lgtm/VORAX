@@ -30,6 +30,7 @@ import 'phone_agent_page.dart';
 import 'tasks_page.dart';
 import 'web_tools.dart';
 import 'upgrade_page.dart';
+import 'repo_doctor.dart';
 import 'theme.dart';
 import 'connections.dart';
 
@@ -2845,6 +2846,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'workshop':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const WorkshopPage()));
                   break;
+                case 'doctor':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const RepoDoctorPage()));
+                  break;
                 case 'upgrade':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const UpgradePage()));
                   break;
@@ -2880,6 +2884,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
               PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
+              PopupMenuItem(value: 'doctor', child: ListTile(leading: Icon(Icons.medical_services_outlined), title: Text('Repo Doctor (fix failed runs)'))),
               PopupMenuItem(value: 'upgrade', child: ListTile(leading: Icon(Icons.system_update), title: Text('Upgrade Vision (self-upgrade)'))),
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
