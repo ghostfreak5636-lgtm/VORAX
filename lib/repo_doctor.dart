@@ -129,13 +129,335 @@ final List<_Known> _playbook = [
   _Known(RegExp(r'Unknown encoder|Invalid data found when processing input|No such filter|ffmpeg.*Error', caseSensitive: false), 'ffmpeg rejected something', 'Check the codec, filter name and input file that ffmpeg complained about.'),
 ];
 
+String docClean(String raw) {
+  final ts = RegExp(r'^\d{4}-\d\d-\d\dT[\d:.]+Z ');
+  final ansi = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
+  return raw.split('\n').map((l) => l.replaceFirst(ts, '').replaceAll(ansi, '').trimRight()).join('\n');
+}
+
+List<String> docHits(String text) {
+  final out = <String>[];
+  for (final k in _playbook) {
+    final m = k.rx.firstMatch(text);
+    if (m == null) continue;
+    final g = m.groupCount >= 1 ? (m.group(1) ?? '') : '';
+    out.add('${k.title.replaceAll('{1}', g)}: ${k.fix.replaceAll('{1}', g)}');
+  }
+  return out;
+}
+
+class DocLog {
+  final String excerpt, errLine;
+  final List<String> near, earlier;
+  DocLog(this.excerpt, this.errLine, this.near, this.earlier);
+}
+
+// Splits a raw job log into: the real error line, the excerpt before it, the known failures at the very end of the
+// log (the cause) and the ones further up (earlier warnings).
+DocLog docAnalyse(String raw) {
+  final lines = docClean(raw).split('\n');
+  var errIdx = -1;
+  for (var i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].contains('##[error]')) {
+      errIdx = i;
+      break;
+    }
+  }
+  final endI = errIdx >= 0 ? errIdx + 1 : lines.length;
+  final startI = endI > 70 ? endI - 70 : 0;
+  var excerpt = lines.sublist(startI, endI).join('\n');
+  if (excerpt.length > 7000) excerpt = excerpt.substring(excerpt.length - 7000);
+  final errLine = errIdx >= 0 ? lines[errIdx].replaceFirst('##[error]', '').trim() : '(no error line found, showing the end of the log)';
+  final tailStart = endI > 8 ? endI - 8 : 0;
+  final near = docHits(lines.sublist(tailStart, endI).join('\n'));
+  final rest = [...lines.sublist(0, tailStart), ...lines.sublist(endI)].join('\n');
+  final earlier = docHits(rest).where((h) => !near.contains(h)).toList();
+  return DocLog(excerpt, errLine, near, earlier);
+}
+
+// The anti-hallucination gate: the AI's quoted proof must really be in the log.
+bool docEvidenceOk(String log, String evidence) {
+  String n(String x) => x.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+  final e = n(evidence);
+  return e.length >= 6 && n(log).contains(e);
+}
+
 class _DEdit {
   final String file, old, neu;
   _DEdit(this.file, this.old, this.neu);
 }
 
+Future<String> docAsk(String system, String user, int maxTokens) async {
+  final g = await Gateway.connect();
+  if (g == null) throw 'The built-in gateway is not running.';
+  Object? last;
+  for (var i = 0; i < 2; i++) {
+    try {
+      final r = await http
+          .post(Uri.parse('${g.root}/v1/chat/completions'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
+              body: jsonEncode({
+                'model': 'auto',
+                'temperature': 0.1,
+                'max_tokens': maxTokens,
+                'messages': [
+                  {'role': 'system', 'content': system},
+                  {'role': 'user', 'content': user},
+                ]
+              }))
+          .timeout(const Duration(minutes: 6));
+      if (r.statusCode >= 400) {
+        var m = 'Error ${r.statusCode}';
+        try {
+          m = jsonDecode(utf8.decode(r.bodyBytes))['error']['message'].toString();
+        } catch (_) {}
+        throw m;
+      }
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final t = (j['choices'][0]['message']['content'] ?? '').toString();
+      if (t.trim().isNotEmpty) return t;
+      last = 'The AI sent an empty answer.';
+    } catch (e) {
+      last = e;
+    }
+    await Future.delayed(const Duration(seconds: 4));
+  }
+  throw last ?? 'The AI did not answer.';
+}
+
+bool docOkPath(String p) {
+  if (!RegExp(r'^[A-Za-z0-9_./\-]+\.(?:py|ya?ml|txt|json|md|sh|toml|cfg)$').hasMatch(p)) return false;
+  final low = p.toLowerCase();
+  for (final bad in ['secret', '.env', 'signing', 'key.properties', '.jks', '__pycache__', '..']) {
+    if (low.contains(bad)) return false;
+  }
+  return true;
+}
+
+List<int> docBal(String s) => [
+      s.split('{').length - s.split('}').length,
+      s.split('(').length - s.split(')').length,
+      s.split('[').length - s.split(']').length,
+    ];
+
+// Lines of a file around the places the traceback mentions, or the start of a big file.
+String docView(String path, String src, List<int> refs) {
+  final lines = src.split('\n');
+  if (refs.isEmpty) {
+    if (src.length <= 22000) return '--- $path (whole file) ---\n$src\n';
+    return '--- $path lines 1-350 ---\n${lines.take(350).join('\n')}\n';
+  }
+  final spans = <List<int>>[];
+  final sorted = [...refs]..sort();
+  for (final r in sorted) {
+    final a = r - 70 < 1 ? 1 : r - 70;
+    final b = r + 70 > lines.length ? lines.length : r + 70;
+    if (spans.isNotEmpty && a <= spans.last[1] + 5) {
+      if (b > spans.last[1]) spans.last[1] = b;
+    } else {
+      spans.add([a, b]);
+    }
+  }
+  final out = StringBuffer();
+  for (final s in spans) {
+    out.writeln('--- $path lines ${s[0]}-${s[1]} ---\n${lines.sublist(s[0] - 1, s[1]).join('\n')}\n');
+  }
+  return out.toString();
+}
+
+class _DiagResult {
+  final String text, logText, workflowPath;
+  final int runId, workflowId;
+  _DiagResult(this.text, this.logText, this.workflowPath, this.runId, this.workflowId);
+}
+
+// Reads the newest failed run and its real log. Returns null when there is no failed run (the reason goes to log).
+Future<_DiagResult?> _diagnoseRun(_Gh g, String branch, void Function(String) log) async {
+  log('Asking GitHub for the latest runs...');
+  final runs = await g.call('GET', '/actions/runs?per_page=30&branch=${Uri.encodeQueryComponent(branch)}');
+  final list = ((runs['workflow_runs'] ?? []) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+  Map<String, dynamic>? run;
+  for (final r in list) {
+    if (r['conclusion'] == 'failure') {
+      run = r;
+      break;
+    }
+  }
+  if (run == null) {
+    log('GitHub shows no failed run among the last ${list.length} runs on $branch. Nothing to fix.');
+    return null;
+  }
+  final failedRunId = (run['id'] as num).toInt();
+  final workflowId = (run['workflow_id'] as num).toInt();
+  final workflowPath = (run['path'] ?? '').toString();
+  var newer = '';
+  for (final r in list) {
+    if (r['workflow_id'] == run['workflow_id'] && (r['id'] as num) > (run['id'] as num) && r['conclusion'] == 'success') {
+      newer = '#${r['run_number']}';
+      break;
+    }
+  }
+  if (newer.isNotEmpty) log('Note: a newer run of this same workflow succeeded ($newer), so this failure may already be fixed.');
+  final jobs = await g.call('GET', '/actions/runs/$failedRunId/jobs?per_page=30');
+  Map<String, dynamic>? job;
+  for (final j in ((jobs['jobs'] ?? []) as List)) {
+    final m = Map<String, dynamic>.from(j as Map);
+    if (m['conclusion'] == 'failure') {
+      job = m;
+      break;
+    }
+  }
+  if (job == null) throw 'The run failed but GitHub lists no failed job (it may have been cancelled before starting).';
+  var step = '(unknown step)';
+  for (final s in ((job['steps'] ?? []) as List)) {
+    if (s['conclusion'] == 'failure') {
+      step = (s['name'] ?? step).toString();
+      break;
+    }
+  }
+  log('Downloading the log of job "${job['name']}"...');
+  final raw = await g.jobLog((job['id'] as num).toInt());
+  final an = docAnalyse(raw);
+  final excerpt = an.excerpt;
+  final errLine = an.errLine;
+  final near = an.near;
+  final earlier = an.earlier;
+  final b = StringBuffer();
+  b.writeln('Run: ${run['name']} #${run['run_number']} (${run['created_at']})');
+  b.writeln('Failed job: ${job['name']}   Failed step: $step');
+  b.writeln('Real error line: $errLine');
+  if (near.isNotEmpty) b.writeln('\nKnown failure that matches the end of the log:\n- ${near.join('\n- ')}');
+  if (earlier.isNotEmpty) b.writeln('\nSeen earlier in the same log (warnings, probably NOT the cause):\n- ${earlier.join('\n- ')}');
+  b.writeln('\nLog just before the failure:\n$excerpt');
+  return _DiagResult(b.toString(), excerpt, workflowPath, failedRunId, workflowId);
+}
+
+class _PlanResult {
+  final String cause, evidence;
+  final Map<String, String> proposal;
+  final List<_DEdit> edits;
+  _PlanResult(this.cause, this.evidence, this.proposal, this.edits);
+}
+
+// Reads the files, asks the AI for a fix that must quote a real log line, and applies the edits in memory. Null = no usable plan.
+Future<_PlanResult?> _planFix(_Gh g, String branch, String workflowPath, String logText, void Function(String) log) async {
+    log('Reading the repository files...');
+    final tr = await g.call('GET', '/git/trees/${Uri.encodeQueryComponent(branch)}?recursive=1');
+    final tree = <String>{
+      for (final t in ((tr['tree'] ?? []) as List))
+        if (t['type'] == 'blob' && docOkPath((t['path'] ?? '').toString())) (t['path'] ?? '').toString()
+    };
+    final src = <String, String>{};
+    Future<void> fetch(String p) async {
+      if (src.containsKey(p) || !tree.contains(p) || src.length >= 8) return;
+      try {
+        final s = await g.file(p, branch);
+        if (s.length <= 400000) src[p] = s;
+      } catch (_) {}
+    }
+
+    if (workflowPath.isNotEmpty) await fetch(workflowPath);
+    for (final m in RegExp(r'([A-Za-z0-9_\-]+\.py)\b').allMatches(logText)) {
+      final b = m.group(1)!;
+      for (final p in tree.toList()) {
+        if (p == b || p.endsWith('/$b')) await fetch(p);
+      }
+    }
+    final wf = src[workflowPath] ?? '';
+    for (final m in RegExp(r'python3?\s+(?:-u\s+)?([A-Za-z0-9_./\-]+\.py)').allMatches(wf)) {
+      await fetch(m.group(1)!);
+    }
+    if (src.isEmpty) throw 'Could not find any file to look at. Check the repo and branch.';
+
+    final refs = <String, List<int>>{};
+    for (final m in RegExp(r'File "([^"]+\.py)", line (\d+)').allMatches(logText)) {
+      refs.putIfAbsent(m.group(1)!.split('/').last, () => <int>[]).add(int.parse(m.group(2)!));
+    }
+    final hints = docHits(logText);
+    final fileList = tree.toList()..sort();
+
+    String reply = '';
+    for (var round = 0; round < 2; round++) {
+      final ctx = StringBuffer();
+      src.forEach((p, s) => ctx.writeln(docView(p, s, refs[p.split('/').last] ?? <int>[])));
+      final hintText = hints.isEmpty ? '' : 'Known failure patterns that match (hints, not proof):\n- ${hints.join("\n- ")}\n\n';
+      final listText = fileList.take(120).join('\n');
+      final user = 'FAILED STEP LOG (real, from GitHub):\n$logText\n\n' + hintText + 'FILES IN THE REPO (you may only change these):\n$listText\n\n' + 'FILES YOU CAN SEE:\n' + ctx.toString();
+      log(round == 0 ? 'Asking the AI for a grounded fix...' : 'Asking again with the extra files...');
+      reply = await docAsk(RepoDoctorPage.planRules, user.length > 36000 ? user.substring(0, 36000) : user, 6000);
+      final need = RegExp(r'^NEED:\s*(.+)$', multiLine: true).firstMatch(reply);
+      if (need != null && round == 0) {
+        for (final p in need.group(1)!.split(RegExp(r'[,\s]+'))) {
+          await fetch(p.trim());
+        }
+        continue;
+      }
+      break;
+    }
+
+    final unk = RegExp(r'^UNKNOWN:\s*(.+)$', multiLine: true).firstMatch(reply);
+    if (unk != null) {
+      log('The AI says the log is not enough to know the cause: ${unk.group(1)}. Nothing was changed.');
+      return null;
+    }
+    final cm = RegExp(r'^CAUSE:\s*(.+)$', multiLine: true).firstMatch(reply);
+    var ev = (RegExp(r'^EVIDENCE:\s*(.+)$', multiLine: true).firstMatch(reply)?.group(1) ?? '').trim();
+    ev = ev.replaceAll(RegExp(r'^[`"\x27]+|[`"\x27]+$'), '').trim();
+    if (cm == null || ev.length < 6) {
+      log('The AI did not give a cause with a quoted log line, so the plan was thrown away.');
+      return null;
+    }
+    if (!docEvidenceOk(logText, ev)) {
+      log('The AI quoted a log line that is NOT in the real log, so the plan was thrown away (this is how invented fixes are stopped). Try again.');
+      return null;
+    }
+    final causeText = cm.group(1)!.trim();
+
+    final text = reply.split('\n').where((l) => !l.trim().startsWith('```')).join('\n');
+    final editRx = RegExp(r'^=== EDIT (\S+)[ \t]*\n--- OLD[ \t]*\n([\s\S]*?)\n--- NEW[ \t]*\n([\s\S]*?)\n=== END', multiLine: true);
+    final out = <String, String>{};
+    final applied = <_DEdit>[];
+    final bad = <String>[];
+    for (final m in editRx.allMatches(text)) {
+      final f = m.group(1)!;
+      final old = m.group(2)!;
+      final neu = m.group(3)!;
+      if (!docOkPath(f) || !src.containsKey(f)) {
+        bad.add('not allowed or not read: $f');
+        continue;
+      }
+      final cur = out[f] ?? src[f]!;
+      final i = cur.indexOf(old);
+      if (old.trim().isEmpty || neu.trim().isEmpty || i < 0 || cur.indexOf(old, i + 1) >= 0) {
+        bad.add('the OLD text did not match exactly once in $f');
+        continue;
+      }
+      out[f] = cur.replaceFirst(old, neu);
+      applied.add(_DEdit(f, old, neu));
+    }
+    for (final f in out.keys.toList()) {
+      if (f.endsWith('.py') || f.endsWith('.json')) {
+        final a = docBal(src[f]!), b = docBal(out[f]!);
+        if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) {
+          bad.add('brackets no longer balance in $f, so that file was left unchanged');
+          out.remove(f);
+          applied.removeWhere((e) => e.file == f);
+        }
+      }
+    }
+    for (final b in bad) {
+      log('Skipped: $b');
+    }
+    if (applied.isEmpty) {
+      log('No usable edit came out of it. Nothing was changed.');
+      return null;
+    }
+    return _PlanResult(causeText, ev, out, applied);
+}
+
 class RepoDoctorPage extends StatefulWidget {
   const RepoDoctorPage({super.key});
+  static const String planRules = _RepoDoctorPageState._rules;
   @override
   State<RepoDoctorPage> createState() => _RepoDoctorPageState();
 }
@@ -206,22 +528,7 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
   }
 
   // ---------------------------------------------------------------- reading the log
-  String _clean(String raw) {
-    final ts = RegExp(r'^\d{4}-\d\d-\d\dT[\d:.]+Z ');
-    final ansi = RegExp(r'\x1B\[[0-9;]*[A-Za-z]');
-    return raw.split('\n').map((l) => l.replaceFirst(ts, '').replaceAll(ansi, '').trimRight()).join('\n');
-  }
-
-  List<String> _hits(String text) {
-    final out = <String>[];
-    for (final k in _playbook) {
-      final m = k.rx.firstMatch(text);
-      if (m == null) continue;
-      final g = m.groupCount >= 1 ? (m.group(1) ?? '') : '';
-      out.add('${k.title.replaceAll('{1}', g)}: ${k.fix.replaceAll('{1}', g)}');
-    }
-    return out;
-  }
+  List<String> _hits(String text) => docHits(text);
 
   Future<void> _diagnose() async {
     if (busy || !_ready()) return;
@@ -237,77 +544,13 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
     try {
       await _savePrefs();
       final g = _gh;
-      _log('Asking GitHub for the latest runs...');
-      final runs = await g.call('GET', '/actions/runs?per_page=30&branch=${Uri.encodeQueryComponent(_branch)}');
-      final list = ((runs['workflow_runs'] ?? []) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      Map<String, dynamic>? run;
-      for (final r in list) {
-        if (r['conclusion'] == 'failure') {
-          run = r;
-          break;
-        }
-      }
-      if (run == null) {
-        _log('GitHub shows no failed run among the last ${list.length} runs on $_branch. Nothing to fix.');
-        return;
-      }
-      failedRunId = (run['id'] as num).toInt();
-      workflowId = (run['workflow_id'] as num).toInt();
-      workflowPath = (run['path'] ?? '').toString();
-      var newer = '';
-      for (final r in list) {
-        if (r['workflow_id'] == run['workflow_id'] && (r['id'] as num) > (run['id'] as num) && r['conclusion'] == 'success') {
-          newer = '#${r['run_number']}';
-          break;
-        }
-      }
-      if (newer.isNotEmpty) _log('Note: a newer run of this same workflow succeeded ($newer), so this failure may already be fixed.');
-      final jobs = await g.call('GET', '/actions/runs/$failedRunId/jobs?per_page=30');
-      Map<String, dynamic>? job;
-      for (final j in ((jobs['jobs'] ?? []) as List)) {
-        final m = Map<String, dynamic>.from(j as Map);
-        if (m['conclusion'] == 'failure') {
-          job = m;
-          break;
-        }
-      }
-      if (job == null) throw 'The run failed but GitHub lists no failed job (it may have been cancelled before starting).';
-      var step = '(unknown step)';
-      for (final s in ((job['steps'] ?? []) as List)) {
-        if (s['conclusion'] == 'failure') {
-          step = (s['name'] ?? step).toString();
-          break;
-        }
-      }
-      _log('Downloading the log of job "${job['name']}"...');
-      final raw = await g.jobLog((job['id'] as num).toInt());
-      final lines = _clean(raw).split('\n');
-      var errIdx = -1;
-      for (var i = lines.length - 1; i >= 0; i--) {
-        if (lines[i].contains('##[error]')) {
-          errIdx = i;
-          break;
-        }
-      }
-      final endI = errIdx >= 0 ? errIdx + 1 : lines.length;
-      final startI = endI > 70 ? endI - 70 : 0;
-      var excerpt = lines.sublist(startI, endI).join('\n');
-      if (excerpt.length > 7000) excerpt = excerpt.substring(excerpt.length - 7000);
-      logText = excerpt;
-      final errLine = errIdx >= 0 ? lines[errIdx].replaceFirst('##[error]', '').trim() : '(no error line found, showing the end of the log)';
-      // Only the last lines count as the cause; matches further up the log are warnings from earlier steps.
-      final tailStart = endI > 8 ? endI - 8 : 0;
-      final near = _hits(lines.sublist(tailStart, endI).join('\n'));
-      final rest = [...lines.sublist(0, tailStart), ...lines.sublist(endI)].join('\n');
-      final earlier = _hits(rest).where((h) => !near.contains(h)).toList();
-      final b = StringBuffer();
-      b.writeln('Run: ${run['name']} #${run['run_number']} (${run['created_at']})');
-      b.writeln('Failed job: ${job['name']}   Failed step: $step');
-      b.writeln('Real error line: $errLine');
-      if (near.isNotEmpty) b.writeln('\nKnown failure that matches the end of the log:\n- ${near.join('\n- ')}');
-      if (earlier.isNotEmpty) b.writeln('\nSeen earlier in the same log (warnings, probably NOT the cause):\n- ${earlier.join('\n- ')}');
-      b.writeln('\nLog just before the failure:\n$excerpt');
-      diag = b.toString();
+      final r = await _diagnoseRun(g, _branch, _log);
+      if (r == null) return;
+      failedRunId = r.runId;
+      workflowId = r.workflowId;
+      workflowPath = r.workflowPath;
+      logText = r.logText;
+      diag = r.text;
       _log('Diagnosis ready. Everything above comes straight from GitHub.');
     } catch (e) {
       _log('Could not diagnose: $e');
@@ -317,86 +560,6 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
   }
 
   // ---------------------------------------------------------------- the AI
-  Future<String> _ask(String system, String user, int maxTokens) async {
-    final g = await Gateway.connect();
-    if (g == null) throw 'The built-in gateway is not running.';
-    Object? last;
-    for (var i = 0; i < 2; i++) {
-      try {
-        final r = await http
-            .post(Uri.parse('${g.root}/v1/chat/completions'),
-                headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${g.apiKey}'},
-                body: jsonEncode({
-                  'model': 'auto',
-                  'temperature': 0.1,
-                  'max_tokens': maxTokens,
-                  'messages': [
-                    {'role': 'system', 'content': system},
-                    {'role': 'user', 'content': user},
-                  ]
-                }))
-            .timeout(const Duration(minutes: 6));
-        if (r.statusCode >= 400) {
-          var m = 'Error ${r.statusCode}';
-          try {
-            m = jsonDecode(utf8.decode(r.bodyBytes))['error']['message'].toString();
-          } catch (_) {}
-          throw m;
-        }
-        final j = jsonDecode(utf8.decode(r.bodyBytes));
-        final t = (j['choices'][0]['message']['content'] ?? '').toString();
-        if (t.trim().isNotEmpty) return t;
-        last = 'The AI sent an empty answer.';
-      } catch (e) {
-        last = e;
-      }
-      await Future.delayed(const Duration(seconds: 4));
-    }
-    throw last ?? 'The AI did not answer.';
-  }
-
-  bool _okPath(String p) {
-    if (!RegExp(r'^[A-Za-z0-9_./\-]+\.(?:py|ya?ml|txt|json|md|sh|toml|cfg)$').hasMatch(p)) return false;
-    final low = p.toLowerCase();
-    for (final bad in ['secret', '.env', 'signing', 'key.properties', '.jks', '__pycache__', '..']) {
-      if (low.contains(bad)) return false;
-    }
-    return true;
-  }
-
-  List<int> _bal(String s) => [
-        s.split('{').length - s.split('}').length,
-        s.split('(').length - s.split(')').length,
-        s.split('[').length - s.split(']').length,
-      ];
-
-  String _norm(String s) => s.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
-
-  // Lines of a file around the places the traceback mentions, or the start of a big file.
-  String _view(String path, String src, List<int> refs) {
-    final lines = src.split('\n');
-    if (refs.isEmpty) {
-      if (src.length <= 22000) return '--- $path (whole file) ---\n$src\n';
-      return '--- $path lines 1-350 ---\n${lines.take(350).join('\n')}\n';
-    }
-    final spans = <List<int>>[];
-    final sorted = [...refs]..sort();
-    for (final r in sorted) {
-      final a = r - 70 < 1 ? 1 : r - 70;
-      final b = r + 70 > lines.length ? lines.length : r + 70;
-      if (spans.isNotEmpty && a <= spans.last[1] + 5) {
-        if (b > spans.last[1]) spans.last[1] = b;
-      } else {
-        spans.add([a, b]);
-      }
-    }
-    final out = StringBuffer();
-    for (final s in spans) {
-      out.writeln('--- $path lines ${s[0]}-${s[1]} ---\n${lines.sublist(s[0] - 1, s[1]).join('\n')}\n');
-    }
-    return out.toString();
-  }
-
   static const String _rules = 'You repair a failing GitHub Actions workflow in someone else\'s repository. You can see ONLY what is pasted below: the real end of the failed log and real source files. You cannot run anything.\n'
       'HARD RULES:\n'
       '1. Your reply starts with two lines. Line 1: CAUSE: <one sentence>. Line 2: EVIDENCE: <one line copied EXACTLY from the log excerpt that proves the cause>.\n'
@@ -421,124 +584,16 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
       proposal = {};
     });
     try {
-      final g = _gh;
-      _log('Reading the repository files...');
-      final tr = await g.call('GET', '/git/trees/${Uri.encodeQueryComponent(_branch)}?recursive=1');
-      tree = {
-        for (final t in ((tr['tree'] ?? []) as List))
-          if (t['type'] == 'blob' && _okPath((t['path'] ?? '').toString())) (t['path'] ?? '').toString()
-      };
-      final src = <String, String>{};
-      Future<void> fetch(String p) async {
-        if (src.containsKey(p) || !tree.contains(p) || src.length >= 8) return;
-        try {
-          final s = await g.file(p, _branch);
-          if (s.length <= 400000) src[p] = s;
-        } catch (_) {}
+      final r = await _planFix(_gh, _branch, workflowPath, logText, _log);
+      if (r != null) {
+        setState(() {
+          cause = r.cause;
+          evidence = r.evidence;
+          proposal = r.proposal;
+          edits = r.edits;
+        });
+        _log('Plan ready: ${r.edits.length} change(s) in ${r.proposal.length} file(s). Review them, then tap Commit and re-run.');
       }
-
-      if (workflowPath.isNotEmpty) await fetch(workflowPath);
-      for (final m in RegExp(r'([A-Za-z0-9_\-]+\.py)\b').allMatches(logText)) {
-        final b = m.group(1)!;
-        for (final p in tree.toList()) {
-          if (p == b || p.endsWith('/$b')) await fetch(p);
-        }
-      }
-      final wf = src[workflowPath] ?? '';
-      for (final m in RegExp(r'python3?\s+(?:-u\s+)?([A-Za-z0-9_./\-]+\.py)').allMatches(wf)) {
-        await fetch(m.group(1)!);
-      }
-      if (src.isEmpty) throw 'Could not find any file to look at. Check the repo and branch.';
-
-      final refs = <String, List<int>>{};
-      for (final m in RegExp(r'File "([^"]+\.py)", line (\d+)').allMatches(logText)) {
-        refs.putIfAbsent(m.group(1)!.split('/').last, () => <int>[]).add(int.parse(m.group(2)!));
-      }
-      final hints = _hits(logText);
-      final fileList = tree.toList()..sort();
-
-      String reply = '';
-      for (var round = 0; round < 2; round++) {
-        final ctx = StringBuffer();
-        src.forEach((p, s) => ctx.writeln(_view(p, s, refs[p.split('/').last] ?? <int>[])));
-        final hintText = hints.isEmpty ? '' : 'Known failure patterns that match (hints, not proof):\n- ${hints.join("\n- ")}\n\n';
-        final listText = fileList.take(120).join('\n');
-        final user = 'FAILED STEP LOG (real, from GitHub):\n$logText\n\n' + hintText + 'FILES IN THE REPO (you may only change these):\n$listText\n\n' + 'FILES YOU CAN SEE:\n' + ctx.toString();
-        _log(round == 0 ? 'Asking the AI for a grounded fix...' : 'Asking again with the extra files...');
-        reply = await _ask(_rules, user.length > 36000 ? user.substring(0, 36000) : user, 6000);
-        final need = RegExp(r'^NEED:\s*(.+)$', multiLine: true).firstMatch(reply);
-        if (need != null && round == 0) {
-          for (final p in need.group(1)!.split(RegExp(r'[,\s]+'))) {
-            await fetch(p.trim());
-          }
-          continue;
-        }
-        break;
-      }
-
-      final unk = RegExp(r'^UNKNOWN:\s*(.+)$', multiLine: true).firstMatch(reply);
-      if (unk != null) {
-        _log('The AI says the log is not enough to know the cause: ${unk.group(1)}. Nothing was changed.');
-        return;
-      }
-      final cm = RegExp(r'^CAUSE:\s*(.+)$', multiLine: true).firstMatch(reply);
-      var ev = (RegExp(r'^EVIDENCE:\s*(.+)$', multiLine: true).firstMatch(reply)?.group(1) ?? '').trim();
-      ev = ev.replaceAll(RegExp(r'^[`"\x27]+|[`"\x27]+$'), '').trim();
-      if (cm == null || ev.length < 6) {
-        _log('The AI did not give a cause with a quoted log line, so the plan was thrown away.');
-        return;
-      }
-      if (!_norm(logText).contains(_norm(ev))) {
-        _log('The AI quoted a log line that is NOT in the real log, so the plan was thrown away (this is how invented fixes are stopped). Try again.');
-        return;
-      }
-      cause = cm.group(1)!.trim();
-      evidence = ev;
-
-      final text = reply.split('\n').where((l) => !l.trim().startsWith('```')).join('\n');
-      final editRx = RegExp(r'^=== EDIT (\S+)[ \t]*\n--- OLD[ \t]*\n([\s\S]*?)\n--- NEW[ \t]*\n([\s\S]*?)\n=== END', multiLine: true);
-      final out = <String, String>{};
-      final applied = <_DEdit>[];
-      final bad = <String>[];
-      for (final m in editRx.allMatches(text)) {
-        final f = m.group(1)!;
-        final old = m.group(2)!;
-        final neu = m.group(3)!;
-        if (!_okPath(f) || !src.containsKey(f)) {
-          bad.add('not allowed or not read: $f');
-          continue;
-        }
-        final cur = out[f] ?? src[f]!;
-        final i = cur.indexOf(old);
-        if (old.trim().isEmpty || neu.trim().isEmpty || i < 0 || cur.indexOf(old, i + 1) >= 0) {
-          bad.add('the OLD text did not match exactly once in $f');
-          continue;
-        }
-        out[f] = cur.replaceFirst(old, neu);
-        applied.add(_DEdit(f, old, neu));
-      }
-      for (final f in out.keys.toList()) {
-        if (f.endsWith('.py') || f.endsWith('.json')) {
-          final a = _bal(src[f]!), b = _bal(out[f]!);
-          if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2]) {
-            bad.add('brackets no longer balance in $f, so that file was left unchanged');
-            out.remove(f);
-            applied.removeWhere((e) => e.file == f);
-          }
-        }
-      }
-      for (final b in bad) {
-        _log('Skipped: $b');
-      }
-      if (applied.isEmpty) {
-        _log('No usable edit came out of it. Nothing was changed.');
-        return;
-      }
-      setState(() {
-        proposal = out;
-        edits = applied;
-      });
-      _log('Plan ready: ${applied.length} change(s) in ${out.length} file(s). Review them, then tap Commit and re-run.');
     } catch (e) {
       _log('Could not make a plan: $e');
     } finally {
@@ -765,5 +820,172 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
         ],
       ),
     );
+  }
+}
+
+// HEADLESS ENGINE
+// The same steps as the Repo Doctor screen, but each step is one function that returns plain text, so the CHAT can run
+// Repo Doctor by itself through tool calls: repo_diagnose, repo_fix, repo_check. Nothing is committed without the user's
+// approval: main.dart passes in `approve`, which shows the cause, the proof and the exact change in a dialog.
+class DoctorEngine {
+  static final DoctorEngine I = DoctorEngine();
+  String repo = '', branch = 'main', diag = '', logText = '', workflowPath = '';
+  int failedRunId = 0, workflowId = 0, watchRun = 0;
+
+  String _cut(String s, int n) => s.length > n ? '${s.substring(0, n)}...' : s;
+
+  Future<_Gh> _open(Map<String, dynamic> c) async {
+    final p = await SharedPreferences.getInstance();
+    final token = (p.getString('upg_token') ?? '').trim();
+    if (token.isEmpty) {
+      throw 'no GitHub token is saved yet. Ask the user to open Menu > Repo Doctor once, paste a GitHub token and tap Diagnose. After that you can do everything from this chat.';
+    }
+    var r = (c['repo'] ?? '').toString().trim();
+    if (r.isEmpty) r = repo.isNotEmpty ? repo : (p.getString('doc_repo') ?? '').trim();
+    if (!r.contains('/')) throw 'tell me which repo, written as owner/name';
+    final b = (c['branch'] ?? '').toString().trim();
+    branch = b.isNotEmpty ? b : (p.getString('doc_branch') ?? 'main');
+    if (branch.isEmpty) branch = 'main';
+    if (r != repo) {
+      diag = '';
+      logText = '';
+      workflowPath = '';
+      failedRunId = 0;
+      workflowId = 0;
+      watchRun = 0;
+    }
+    repo = r;
+    await p.setString('doc_repo', r);
+    return _Gh(token, r);
+  }
+
+  void _take(_DiagResult r) {
+    failedRunId = r.runId;
+    workflowId = r.workflowId;
+    workflowPath = r.workflowPath;
+    logText = r.logText;
+    diag = r.text;
+    watchRun = 0;
+  }
+
+  Future<String> _diagnose(Map<String, dynamic> c) async {
+    final g = await _open(c);
+    final notes = <String>[];
+    final r = await _diagnoseRun(g, branch, notes.add);
+    if (r == null) {
+      diag = '';
+      return notes.join('\n');
+    }
+    _take(r);
+    final text = notes.isEmpty ? r.text : '${notes.join('\n')}\n\n${r.text}';
+    return _cut(text, 7500);
+  }
+
+  Future<String> _fix(Map<String, dynamic> c, Future<bool> Function(String) approve) async {
+    final g = await _open(c);
+    final p = await SharedPreferences.getInstance();
+    var tries = p.getInt('doc_tries') ?? 0;
+    if (tries >= 3) {
+      return 'stopped: three fixes in a row did not make the run pass, so I will not guess a fourth. Tell the user, and show them the diagnosis.';
+    }
+    final notes = <String>[];
+    if (diag.isEmpty) {
+      final d = await _diagnoseRun(g, branch, notes.add);
+      if (d == null) return notes.join('\n');
+      _take(d);
+    }
+    final plan = await _planFix(g, branch, workflowPath, logText, notes.add);
+    if (plan == null) return 'no fix was made. ${notes.join(' ')}';
+    final show = StringBuffer('Repo: $repo ($branch)\nCause: ${_cut(plan.cause, 220)}\nProof from the log: ${_cut(plan.evidence, 200)}\n');
+    for (final e in plan.edits.take(4)) {
+      show.writeln('\n${e.file}\n- ${_cut(e.old, 160)}\n+ ${_cut(e.neu, 160)}');
+    }
+    show.write('\nCommit this to GitHub and start a new run?');
+    if (!await approve(show.toString())) return 'the user declined. Nothing was changed.';
+    var msg = 'doctor: ${plan.cause}';
+    if (msg.length > 70) msg = '${msg.substring(0, 70)}...';
+    final r = await g.commit(branch, plan.proposal, msg);
+    tries++;
+    await p.setString('doc_undo', r['oldTree'] ?? '');
+    await p.setInt('doc_tries', tries);
+    diag = '';
+    final started = await _start(g);
+    return 'Committed to $branch: ${plan.cause}\n$started';
+  }
+
+  Future<String> _start(_Gh g) async {
+    if (workflowId == 0) return 'Could not start a new run (the workflow is unknown).';
+    final started = DateTime.now().toUtc();
+    try {
+      await g.call('POST', '/actions/workflows/$workflowId/dispatches', body: {'ref': branch});
+    } catch (e) {
+      final m = e.toString();
+      return m.contains('422')
+          ? 'This workflow has no manual trigger, so I could not start it. The user must start it from the Actions tab; its result is the proof.'
+          : 'Could not start a new run: $m';
+    }
+    watchRun = 0;
+    for (var i = 0; i < 6 && watchRun == 0; i++) {
+      await Future.delayed(const Duration(seconds: 6));
+      try {
+        final j = await g.call('GET', '/actions/workflows/$workflowId/runs?event=workflow_dispatch&per_page=5&branch=${Uri.encodeQueryComponent(branch)}');
+        for (final r in ((j['workflow_runs'] ?? []) as List)) {
+          final t = DateTime.tryParse((r['created_at'] ?? '').toString());
+          if (t != null && t.isAfter(started.subtract(const Duration(minutes: 1))) && (r['id'] as num) > failedRunId) {
+            watchRun = (r['id'] as num).toInt();
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('doc_watch', '$repo|$watchRun');
+    } catch (_) {}
+    return watchRun == 0
+        ? 'A new run was started but GitHub does not list it yet. Use repo_check in a minute.'
+        : 'A new run (id $watchRun) was started. Long jobs take many minutes: use repo_check later, and only say FIXED when it reports success.';
+  }
+
+  Future<String> _check(Map<String, dynamic> c) async {
+    final g = await _open(c);
+    var id = watchRun;
+    if (id == 0) {
+      if (workflowId == 0) return 'there is no re-run to check yet. Use repo_diagnose and repo_fix first.';
+      final j = await g.call('GET', '/actions/workflows/$workflowId/runs?event=workflow_dispatch&per_page=5&branch=${Uri.encodeQueryComponent(branch)}');
+      for (final r in ((j['workflow_runs'] ?? []) as List)) {
+        if ((r['id'] as num) > failedRunId) {
+          id = (r['id'] as num).toInt();
+          break;
+        }
+      }
+      watchRun = id;
+    }
+    if (id == 0) return 'GitHub shows no new run yet.';
+    final r = await g.call('GET', '/actions/runs/$id');
+    final status = (r['status'] ?? '').toString();
+    final concl = (r['conclusion'] ?? '').toString();
+    final number = r['run_number'];
+    if (status != 'completed') return 'Run #$number is still $status. Check again later.';
+    if (concl == 'success') {
+      try {
+        final p = await SharedPreferences.getInstance();
+        await p.setInt('doc_tries', 0);
+      } catch (_) {}
+      return 'FIXED, confirmed by GitHub: run #$number succeeded.';
+    }
+    return 'NOT fixed: run #$number ended with "$concl". Use repo_diagnose to read the new error.';
+  }
+
+  // One entry point for the chat. Always returns text, never throws.
+  Future<String> run(String action, Map<String, dynamic> c, Future<bool> Function(String) approve) async {
+    try {
+      if (action == 'repo_diagnose') return await _diagnose(c);
+      if (action == 'repo_fix') return await _fix(c, approve);
+      if (action == 'repo_check') return await _check(c);
+      return 'unknown repo action';
+    } catch (e) {
+      return 'error: $e';
+    }
   }
 }

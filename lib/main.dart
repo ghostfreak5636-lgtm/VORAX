@@ -1,3 +1,4 @@
+import 'package:archive/archive.dart' show ZipDecoder;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
@@ -31,6 +32,7 @@ import 'tasks_page.dart';
 import 'web_tools.dart';
 import 'upgrade_page.dart';
 import 'repo_doctor.dart';
+import 'selftest_page.dart';
 import 'theme.dart';
 import 'connections.dart';
 
@@ -144,7 +146,7 @@ List<Map<String, dynamic>> parsePhoneCalls(String t) {
   final out = <Map<String, dynamic>>[];
   for (final m in phoneRx.allMatches(t)) {
     try {
-      final j = jsonDecode(m.group(1)!.trim());
+      final j = looseJson(m.group(1)!.trim());
       if (j is Map && j['action'] is String) out.add(Map<String, dynamic>.from(j));
     } catch (_) {}
   }
@@ -196,7 +198,7 @@ List<Map<String, dynamic>> parseAgentCalls(String t) {
   final out = <Map<String, dynamic>>[];
   for (final m in agentRx.allMatches(t)) {
     try {
-      final j = jsonDecode(m.group(1)!.trim());
+      final j = looseJson(m.group(1)!.trim());
       if (j is Map && j['action'] is String) out.add(Map<String, dynamic>.from(j));
     } catch (_) {}
   }
@@ -2011,7 +2013,13 @@ class _ChatPageState extends State<ChatPage> {
     if (manual) toolDepth = 0;
     if (!webTools) return;
     final calls = WebTools.parse(reply.text);
-    if (calls.isEmpty) return;
+    if (calls.isEmpty) {
+      if (WebTools.unreadable(reply.text) > 0 && toolDepth < 2 && mounted) {
+        toolDepth++;
+        await _sendCore('[tool results]\nerror: your tool block was not valid JSON, so nothing ran. Write the whole call as JSON, with every line break inside "code" written as \\n and every double quote as \\". Then try again, or answer without the tool.', false, '🔎 tool results');
+      }
+      return;
+    }
     final lines = <String>[];
     final names = <String>[];
     for (final c in calls.take(3)) {
@@ -2029,6 +2037,9 @@ class _ChatPageState extends State<ChatPage> {
         final lang = (c['lang'] ?? 'js').toString();
         names.add('▶️ ran ${lang.toLowerCase().startsWith('p') ? 'Python' : 'JavaScript'}');
         r = await CodeRunner.run(lang, (c['code'] ?? '').toString());
+      } else if (a == 'repo_diagnose' || a == 'repo_fix' || a == 'repo_check') {
+        names.add('🩺 $a');
+        r = await DoctorEngine.I.run(a, c, _confirmFile);
       } else if (a == 'notes_search') {
         final q = (c['query'] ?? '').toString();
         names.add('📚 $q');
@@ -2384,12 +2395,38 @@ class _ChatPageState extends State<ChatPage> {
     setState(() => pendingImages.add('data:image/jpeg;base64,${base64Encode(b)}'));
   }
 
+  // A zip is binary: reading it as text gave the AI garbage. List its files and include the small text files.
+  String _readAttachment(String name, List<int> bytes) {
+    if (!name.toLowerCase().endsWith('.zip')) {
+      final s = utf8.decode(bytes, allowMalformed: true);
+      return s.length > 30000 ? s.substring(0, 30000) : s;
+    }
+    try {
+      final z = ZipDecoder().decodeBytes(bytes);
+      final files = z.files.where((f) => f.isFile).toList();
+      final out = StringBuffer('ZIP FILE with ${files.length} files. Its list and the small text files are below. You cannot run code on the zip itself.\n');
+      for (final f in files) {
+        out.writeln('${f.size}  ${f.name}');
+      }
+      final textRx = RegExp(r'\.(?:py|ya?ml|txt|md|json|js|ts|dart|kt|java|sh|toml|cfg|ini|html|css|csv)$', caseSensitive: false);
+      var budget = 24000;
+      for (final f in files) {
+        if (budget <= 0 || !textRx.hasMatch(f.name) || f.size > 12000) continue;
+        final t = utf8.decode((f.content as List).cast<int>(), allowMalformed: true);
+        budget -= t.length;
+        out.writeln('\n===== ${f.name} =====\n$t');
+      }
+      return out.toString();
+    } catch (e) {
+      return 'Could not open this zip: $e';
+    }
+  }
+
   Future<void> pickFile() async {
     final f = await FilePicker.pickFile();
     if (f == null) return;
     final bytes = await f.readAsBytes();
-    var s = utf8.decode(bytes, allowMalformed: true);
-    if (s.length > 30000) s = s.substring(0, 30000);
+    final s = _readAttachment(f.name, bytes);
     setState(() {
       pendingFile = s;
       pendingFileName = f.name;
@@ -2846,6 +2883,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'workshop':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const WorkshopPage()));
                   break;
+                case 'selftest':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const SelfTestPage()));
+                  break;
                 case 'doctor':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const RepoDoctorPage()));
                   break;
@@ -2884,6 +2924,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
               PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
+              PopupMenuItem(value: 'selftest', child: ListTile(leading: Icon(Icons.fact_check_outlined), title: Text('Self-Test (judge Vision)'))),
               PopupMenuItem(value: 'doctor', child: ListTile(leading: Icon(Icons.medical_services_outlined), title: Text('Repo Doctor (fix failed runs)'))),
               PopupMenuItem(value: 'upgrade', child: ListTile(leading: Icon(Icons.system_update), title: Text('Upgrade Vision (self-upgrade)'))),
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
