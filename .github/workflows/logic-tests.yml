@@ -1,0 +1,25 @@
+name: Logic tests (Guard, Repo Doctor, tool parser)
+# Runs the REAL Dart code of the truth guard, Repo Doctor's log reading and the chat tool parser on every change.
+# No Flutter needed, takes about a minute. Run it by hand from the Actions tab at any time.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'lib/grounding.dart'
+      - 'lib/repo_doctor.dart'
+      - 'lib/web_tools.dart'
+      - 'tools/logic_tests/**'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Extract the logic from the app source
+        run: python3 tools/logic_tests/extract.py
+      - name: Run the tests
+        working-directory: tools/logic_tests
+        run: |
+          dart pub get
+          dart run bin/main.dart | tee result.txt
