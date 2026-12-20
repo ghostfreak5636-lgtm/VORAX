@@ -67,6 +67,8 @@ class WebTools {
         '- repo_diagnose {"repo":"owner/name"}: read the newest failed GitHub Actions run and its real log (uses the GitHub token saved in Repo Doctor).\n'
         '- repo_fix {}: make a fix for that failure from the real log and files; the user must approve it, then it is committed and a new run starts. Needs repo_diagnose first.\n'
         '- repo_check {}: ask GitHub whether the new run passed. Say FIXED only if it says so.\n'
+        '- learn_save {"text":"...","source":"https://..."}: save something you learned online as a DRAFT note. A source link is required. The owner confirms it later; a draft is never a fact.\n'
+        '- learn_list {}: list the saved notes and their status.\n'
         '- notes_search {"query":"..."}: search the files the user added to the Library.\n'
         '- schedule {"title":"...","prompt":"what to do","when":"daily 08:00"} or {"when":"once 2026-12-31 08:00"}: make a scheduled task. The user must approve it.\n'
         'Use at most three tools per reply, then wait for the [tool results] message and answer from it. '

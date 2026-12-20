@@ -5,6 +5,10 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
+import 'safety.dart';
+import 'lessons.dart';
+import 'learning.dart';
+import 'metrics.dart';
 
 // UPGRADE: the owner says what Vision should learn. The AI reads the code from GitHub, writes small edits,
 // the owner reviews them, they are committed to the repo, GitHub builds the app (the Auto-fix workflow repairs
@@ -96,6 +100,8 @@ class _UpgradePageState extends State<UpgradePage> {
   List<_Edit> edits = [];
   Map<String, String> proposal = {};
   String plan = '', buildStatus = '', downloadUrl = '', releaseUrl = '', undoTree = '';
+  String review = '', ciLine = '', healthLine = '';
+  List<Lesson> lessons = [];
 
   static const String _rules = 'You are changing the source code of Vision, a Flutter app written in Dart. It is built on GitHub Actions and nobody can compile it while you write, so be careful. '
       'Rules: put double quotes around any string that contains an apostrophe; never put const on a widget that has non-const children; add every import you need; '
@@ -158,8 +164,8 @@ class _UpgradePageState extends State<UpgradePage> {
               'temperature': 0.2,
               'max_tokens': maxTokens,
               'messages': [
-                {'role': 'system', 'content': system},
-                {'role': 'user', 'content': user},
+                {'role': 'system', 'content': redact(system)},
+                {'role': 'user', 'content': redact(user)},
               ]
             }))
         .timeout(const Duration(minutes: 15));
@@ -209,15 +215,15 @@ class _UpgradePageState extends State<UpgradePage> {
 
   String _unfence(String t) => t.split('\n').where((l) => !l.trim().startsWith('```')).join('\n');
 
-  _Applied _apply(String reply, Map<String, String> src) {
+  _Applied _apply(String reply, Map<String, String> src, Set<String> existing) {
     final a = _Applied();
     final text = _unfence(reply);
-    final okPath = RegExp(r'^lib/[A-Za-z0-9_]+\.dart$');
+    bool okFile(String f) => pathAllowed(f) && tierOf(f).tier != Tier.locked;
     final editRx = RegExp(r'^=== EDIT (\S+)[ \t]*\n--- OLD[ \t]*\n([\s\S]*?)\n--- NEW[ \t]*\n([\s\S]*?)\n=== END', multiLine: true);
     final createRx = RegExp(r'^=== CREATE (\S+)[ \t]*\n([\s\S]*?)\n=== END', multiLine: true);
     for (final m in createRx.allMatches(text)) {
       final f = m.group(1)!;
-      if (!okPath.hasMatch(f) || f == 'lib/upgrade_page.dart' || src.containsKey(f) || a.out.containsKey(f)) {
+      if (!okFile(f) || src.containsKey(f) || existing.contains(f) || a.out.containsKey(f)) {
         a.bad.add('cannot create $f');
         continue;
       }
@@ -228,7 +234,7 @@ class _UpgradePageState extends State<UpgradePage> {
       final f = m.group(1)!;
       final old = m.group(2)!;
       final neu = m.group(3)!;
-      if (!okPath.hasMatch(f) || f == 'lib/upgrade_page.dart' || !src.containsKey(f)) {
+      if (!okFile(f) || !src.containsKey(f)) {
         a.bad.add('not allowed or unknown file: $f');
         continue;
       }
@@ -269,12 +275,19 @@ class _UpgradePageState extends State<UpgradePage> {
       await _savePrefs();
       final g = _gh;
       _log('Reading the code from GitHub...');
-      final listing = await g.call('GET', '/contents/lib?ref=${Uri.encodeQueryComponent(_branch)}') as List;
+      // The whole repository, not only lib/. Locked files (see safety.dart) are never listed or changed.
+      final tr = await g.call('GET', '/git/trees/${Uri.encodeQueryComponent(_branch)}?recursive=1');
       final src = <String, String>{};
-      for (final f in listing) {
-        final name = (f['name'] ?? '').toString();
-        if (f['type'] == 'file' && name.endsWith('.dart')) {
-          src['lib/$name'] = await g.file('lib/$name', _branch);
+      final others = <String, int>{};
+      for (final t in ((tr['tree'] ?? []) as List)) {
+        if (t['type'] != 'blob') continue;
+        final path = (t['path'] ?? '').toString();
+        final size = (t['size'] is num) ? (t['size'] as num).toInt() : 0;
+        if (tierOf(path).tier == Tier.locked) continue;
+        if (RegExp(r'^lib/[A-Za-z0-9_]+\.dart$').hasMatch(path)) {
+          src[path] = await g.file(path, _branch);
+        } else if (size <= 100000) {
+          others[path] = size;
         }
       }
       var handoff = '';
@@ -282,30 +295,48 @@ class _UpgradePageState extends State<UpgradePage> {
         handoff = await g.file('VISION-HANDOFF.md', _branch);
       } catch (_) {}
       if (handoff.length > 7000) handoff = handoff.substring(0, 7000);
-      final sys = '$_rules\n\nProject notes:\n$handoff';
+      lessons = [];
+      try {
+        lessons = parseLessons(await g.file('lessons.json', _branch));
+      } catch (_) {}
+      final notesBlock = await Notes.promptBlock();
+      final sys = '$_rules\n\nProject notes:\n$handoff\n\n${lessonsBlock(lessons, req)}\n$notesBlock';
 
       final outline = StringBuffer();
       src.forEach((p, s) {
         outline.writeln('## $p (${s.split('\n').length} lines)');
         outline.write(_outline(s));
       });
+      if (others.isNotEmpty) {
+        outline.writeln('\n## OTHER FILES you may also read or change (path and size in bytes):');
+        for (final e in others.entries.take(160)) {
+          outline.writeln('${e.key} ${e.value}');
+        }
+      }
       _log('Choosing which files to change...');
       final r1 = await _askR(
           sys,
           'The owner wants this change:\n$req\n\nFiles and their outlines (line number: declaration):\n$outline\n'
-          'Reply ONLY in this format:\nFILES:\n<one per line: a path like lib/main.dart, or a path with a line range like lib/main.dart 1200-1600 for a big file, or NEW lib/new_file.dart>\nPLAN:\n<2 to 4 plain sentences>\n'
+          'Reply ONLY in this format:\nFILES:\n<one per line: a path like lib/main.dart, or a path with a line range like lib/main.dart 1200-1600 for a big file, or a path from the OTHER FILES list, or NEW path/of/new_file for any normal repo path>\nPLAN:\n<2 to 4 plain sentences>\n'
           'Choose at most 4 files and keep every line range under 450 lines. Include every place that has to change.',
           2500);
       final want = <String, List<int>?>{};
       final newFiles = <String>[];
-      final lineRx = RegExp(r'^(NEW\s+)?(lib/[A-Za-z0-9_]+\.dart)(?:\s+(\d+)\s*-\s*(\d+))?\s*$');
+      final lineRx = RegExp(r'^(NEW\s+)?([A-Za-z0-9_./\-]+)(?:\s+(\d+)\s*-\s*(\d+))?\s*$');
       for (final l in r1.split('\n')) {
         final m = lineRx.firstMatch(l.trim().replaceFirst(RegExp(r'^[-*•]\s*'), ''));
         if (m == null) continue;
         final p = m.group(2)!;
         if (m.group(1) != null) {
-          newFiles.add(p);
-        } else if (src.containsKey(p) && want.length < 4) {
+          if (pathAllowed(p) && tierOf(p).tier != Tier.locked && !src.containsKey(p) && !others.containsKey(p)) newFiles.add(p);
+        } else if (want.length < 4 && (src.containsKey(p) || others.containsKey(p))) {
+          if (!src.containsKey(p)) {
+            try {
+              src[p] = await g.file(p, _branch);
+            } catch (_) {
+              continue;
+            }
+          }
           want[p] = m.group(3) == null ? null : [int.parse(m.group(3)!), int.parse(m.group(4)!)];
         }
       }
@@ -331,27 +362,31 @@ class _UpgradePageState extends State<UpgradePage> {
         }
       });
 
-      const format = 'Write the change as edits in EXACTLY this format and nothing else:\n'
+      final format = 'Write the change as edits in EXACTLY this format and nothing else:\n'
           '=== EDIT lib/file.dart\n--- OLD\n<2 to 12 lines copied EXACTLY from the code above, unique in the file>\n--- NEW\n<the replacement lines, never empty>\n=== END\n'
           'To add a whole new file use:\n=== CREATE lib/new_file.dart\n<the full file>\n=== END\n'
-          'Do not use markdown fences. Never edit lib/upgrade_page.dart. If a new screen is needed, create a new file and add one small edit that opens it.';
+          'Do not use markdown fences. Never edit locked files: ${lockedSummary()}. If a new screen is needed, create a new file and add one small edit that opens it.';
       var feedback = '';
       _Applied? done;
+      final repeats = <String>[];
       for (var attempt = 0; attempt < 2; attempt++) {
         _log(attempt == 0 ? 'Writing the change...' : 'Fixing the edits that did not match...');
         final r2 = await _askR(sys, 'Change wanted:\n$req\n\nPlan:\n$plan\n\nCode:\n$ctx\n$format${feedback.isEmpty ? '' : '\n\nYour last answer had problems: $feedback\nCopy the OLD text exactly this time.'}',
             9000);
-        final a = _apply(r2, src);
-        if (a.bad.isEmpty && a.ok.isNotEmpty) {
+        final a = _apply(r2, src, others.keys.toSet());
+        final viol = lessonViolations(a.ok.map((e) => e.neu).join('\n'), lessons);
+        if (a.bad.isEmpty && a.ok.isNotEmpty && viol.isEmpty) {
           done = a;
           break;
         }
         if (a.ok.isNotEmpty && attempt == 1) {
           done = a;
-          _log('Some edits could not be used: ${a.bad.join('; ')}');
+          repeats.addAll(viol);
+          if (a.bad.isNotEmpty) _log('Some edits could not be used: ${a.bad.join('; ')}');
           break;
         }
-        feedback = a.bad.isEmpty ? 'no edit blocks were found' : a.bad.join('; ');
+        feedback = [if (a.bad.isNotEmpty) a.bad.join('; '), if (viol.isNotEmpty) 'your edits repeat mistakes Auto-fix already learned from: ${viol.join('; ')}'].join('; ');
+        if (feedback.isEmpty) feedback = 'no edit blocks were found';
       }
       if (done == null) throw 'The AI could not write edits that fit the code. Try again, or describe the change in smaller steps.';
       for (final e in done.out.entries) {
@@ -361,6 +396,14 @@ class _UpgradePageState extends State<UpgradePage> {
         }
       }
       final fin = done;
+      if (repeats.isNotEmpty) _log('Warning: these edits still repeat a past mistake: ${repeats.join('; ')}');
+      _log('Checking build and test status, and asking for a second opinion...');
+      healthLine = await Metrics.healthWarning() ?? '';
+      ciLine = await _ci(g);
+      review = '';
+      try {
+        review = await _review(req, fin.ok);
+      } catch (_) {}
       if (mounted) {
         setState(() {
           edits = fin.ok;
@@ -375,14 +418,72 @@ class _UpgradePageState extends State<UpgradePage> {
     }
   }
 
+  // Last result of the build and of the logic tests on this branch.
+  Future<String> _ci(_GH g) async {
+    try {
+      final runs = await g.call('GET', '/actions/runs?per_page=30&branch=${Uri.encodeQueryComponent(_branch)}');
+      final seen = <String, String>{};
+      for (final r in ((runs['workflow_runs'] ?? []) as List)) {
+        final n = (r['name'] ?? '').toString();
+        if (!seen.containsKey(n)) seen[n] = (r['conclusion'] ?? r['status'] ?? '').toString();
+      }
+      var logic = 'no run yet';
+      seen.forEach((k, v) {
+        if (k.startsWith('Logic tests')) logic = v;
+      });
+      return 'Last build: ${seen['Build APK'] ?? 'no run yet'}. Logic tests: $logic.';
+    } catch (_) {
+      return 'Could not read the build status.';
+    }
+  }
+
+  // A second, skeptical pass over the change. It cannot block anything: it only informs your decision.
+  Future<String> _review(String req, List<_Edit> eds) async {
+    final b = StringBuffer();
+    for (final e in eds.take(8)) {
+      b.writeln('FILE ${e.file}${e.create ? ' (new file)' : ''}');
+      if (!e.create) b.writeln('OLD:\n${e.old}');
+      b.writeln('NEW:\n${e.neu}\n');
+    }
+    var diff = b.toString();
+    if (diff.length > 12000) diff = diff.substring(0, 12000);
+    final t = await _askR(
+        'You are a strict, skeptical code reviewer who did not write this change. Look for: code that will not compile, something removed that other code uses, a weakened safety or verification check, anything touching secrets or keys, and changes that do not match the request. Do not praise.',
+        'Request:\n$req\n\nChange:\n$diff\nReply in exactly this form:\nVERDICT: OK or RISKY\n- up to 3 short bullet points with the concrete reason',
+        700);
+    return t.trim();
+  }
+
   // ---------------------------------------------------------------- commit, watch the build
   Future<void> _commit() async {
     if (proposal.isEmpty || busy) return;
+    if (worstTier(proposal.keys) == Tier.locked) {
+      _log('A locked file is in this change, so it was refused.');
+      return;
+    }
+    final why = <String>[];
+    if (worstTier(proposal.keys) == Tier.warn) why.add('It changes how the app is built or run (${proposal.keys.where((f) => tierOf(f).tier == Tier.warn).join(', ')}).');
+    if (healthLine.isNotEmpty) why.add(healthLine);
+    if (review.toUpperCase().contains('VERDICT: RISKY')) why.add('The second opinion called it RISKY.');
+    if (why.isNotEmpty) {
+      final go = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+                title: const Text('Are you sure?'),
+                content: Text(why.join('\n\n')),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                  TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Commit anyway')),
+                ],
+              ));
+      if (go != true) return;
+    }
     setState(() => busy = true);
     try {
       final ask = askC.text.trim();
       final r = await _gh.commit(_branch, proposal, 'upgrade: ${ask.length > 70 ? ask.substring(0, 70) : ask}');
       undoTree = r['oldTree']!;
+      Metrics.log('upgrade', {'v': 'committed', 'files': proposal.length});
       try {
         final p = await SharedPreferences.getInstance();
         await p.setString('upg_undo', undoTree);
@@ -424,6 +525,7 @@ class _UpgradePageState extends State<UpgradePage> {
           if (r['status'] != 'completed') {
             st = 'Building (build ${r['run_number']})... this takes a few minutes.';
           } else if (r['conclusion'] == 'success') {
+            Metrics.log('upgrade', {'v': 'build_ok'});
             final rel = await g.call('GET', '/releases/tags/build-${r['run_number']}');
             final assets = (rel['assets'] ?? []) as List;
             if (mounted) {
@@ -441,6 +543,7 @@ class _UpgradePageState extends State<UpgradePage> {
             }
             st = 'Build ${r['run_number']} failed. If Auto-fix is set up it will try a repair and start a new build; this page follows it.';
             if (failedAt != null && DateTime.now().difference(failedAt).inMinutes >= 8) {
+              Metrics.log('upgrade', {'v': 'build_failed'});
               if (mounted) setState(() => buildStatus = 'Build failed and no repair arrived. Open the Actions tab on GitHub and send the Dart errors from the run summary to an AI, or use Undo.');
               break;
             }
@@ -497,6 +600,37 @@ class _UpgradePageState extends State<UpgradePage> {
   }
 
   // ---------------------------------------------------------------- screen
+  Widget _reviewCard() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Before you approve', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 6, runSpacing: 4, children: [
+            for (final f in proposal.keys)
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text('${tierOf(f).tier == Tier.warn ? 'WARN' : 'FREE'}  $f', style: const TextStyle(fontSize: 11)),
+                backgroundColor: tierOf(f).tier == Tier.warn ? const Color(0x33FF9800) : const Color(0x3300C853),
+              ),
+          ]),
+          const SizedBox(height: 6),
+          if (ciLine.isNotEmpty) Text(ciLine, style: const TextStyle(fontSize: 12.5)),
+          Text('Checked against ${lessons.length} lesson(s) Auto-fix learned from real build errors.', style: const TextStyle(fontSize: 12.5)),
+          if (healthLine.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text(healthLine, style: const TextStyle(fontSize: 12.5, color: Colors.red, fontWeight: FontWeight.bold))),
+          if (review.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            const Text('Second opinion', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
+            SelectableText(review, style: const TextStyle(fontSize: 12.5)),
+          ],
+          const SizedBox(height: 4),
+          const Text('You can undo any update with one tap after it is committed.', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
+        ]),
+      ),
+    );
+  }
+
   Widget _mono(String t, Color c) => Container(
         width: double.infinity,
         padding: const EdgeInsets.all(8),
@@ -523,7 +657,7 @@ class _UpgradePageState extends State<UpgradePage> {
               childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
               children: [
                 const Text(
-                    'On GitHub: Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate. Pick ONLY this repo. Permissions: Contents = Read and write, Actions = Read. The token is kept on this phone like your API keys and is never sent to any AI.',
+                    'On GitHub: Settings > Developer settings > Personal access tokens > Fine-grained tokens > Generate. Pick ONLY this repo. Permissions: Contents = Read and write, Actions = Read (Read and write if you use Repo Doctor), Workflows = Read and write only if you want it to change workflow files. Set an expiry date. The token is kept on this phone like your API keys and is never sent to any AI.',
                     style: TextStyle(fontSize: 12)),
                 const SizedBox(height: 8),
                 TextField(
@@ -566,6 +700,7 @@ class _UpgradePageState extends State<UpgradePage> {
           ],
           if (edits.isNotEmpty) ...[
             const SizedBox(height: 8),
+            _reviewCard(),
             for (final e in edits)
               Card(
                 child: ExpansionTile(

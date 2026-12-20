@@ -7,6 +7,10 @@ import 'native_bridge.dart';
 import 'playground_page.dart' show kAgents;
 import 'repo_doctor.dart';
 import 'web_tools.dart';
+import 'safety.dart';
+import 'lessons.dart';
+import 'learning.dart';
+import 'metrics.dart';
 
 // VISION SELF-TEST
 // Three groups of checks, then one report you can copy and send to whoever is judging Vision:
@@ -62,6 +66,12 @@ class _SelfTestPageState extends State<SelfTestPage> {
 
   void _add(String group, String name, String status, [String note = '', int ms = 0]) {
     if (mounted) setState(() => results.add(_R(group, name, status, note, ms)));
+  }
+
+  // Remembers this group's totals so the update screen can warn when health gets worse.
+  Future<void> _logGroup(String prefix, String name) async {
+    final l = results.where((r) => r.group.startsWith(prefix)).toList();
+    await Metrics.logSelfTest(name, l.where((r) => r.status == 'PASS').length, l.where((r) => r.status == 'WARN').length, l.where((r) => r.status == 'FAIL').length);
   }
 
   void _clear(String prefix) {
@@ -160,6 +170,18 @@ class _SelfTestPageState extends State<SelfTestPage> {
     _check(c, 'Chat instructions list the repo tools and say run_code has no files', () => WebTools.note().contains('repo_diagnose') && WebTools.note().contains('repo_fix') && WebTools.note().contains('cannot see attached files'));
 
 
+    const evo = '1. Evolution safety (offline)';
+    _check(evo, 'Normal code is free to change, the judges are locked', () => tierOf('lib/main.dart').tier == Tier.free && tierOf('lib/upgrade_page.dart').tier == Tier.locked && tierOf('lib/grounding.dart').tier == Tier.locked && tierOf('lib/selftest_page.dart').tier == Tier.locked);
+    _check(evo, 'Secrets, keys and binaries are locked', () => tierOf('signing/vorax.jks').tier == Tier.locked && tierOf('.env').tier == Tier.locked && tierOf('native.zip').tier == Tier.locked);
+    _check(evo, 'Workflows and pubspec need an extra confirmation', () => tierOf('.github/workflows/build.yml').tier == Tier.warn && tierOf('pubspec.yaml').tier == Tier.warn);
+    _check(evo, 'Autofix and the tests cannot be edited by the AI', () => tierOf('.github/workflows/autofix.yml').tier == Tier.locked && tierOf('tools/logic_tests/bin/main.dart').tier == Tier.locked);
+    _check(evo, 'Tokens and keys are removed before text goes to an AI', () => !redact('x ghp_abcdefghijklmnopqrstuvwxyz0123456789 y').contains('ghp_') && redact('token field empty') == 'token field empty');
+    final demo = [Lesson('t1', '2026-12-19', 'manual', 'demo', 'lib/a.dart', 'Never name a variable num.', r'\b(?:final|var)\s+num\s*=', 'manual', [], [])];
+    _check(evo, 'A repeated old mistake is caught, the fixed code passes', () => lessonViolations('final ' 'num = 1;', demo).isNotEmpty && lessonViolations('final number = 1;', demo).isEmpty);
+    _check(evo, 'Web notes need a link and are cleaned', () => validSource('https://ai.google.dev/docs') && !validSource('hello') && cleanNote('a\n\n b') == 'a b');
+    _check(evo, 'Health warning appears when failures go up', () => healthNote([{'k': 'selftest', 'g': 'x', 'fail': 0}, {'k': 'selftest', 'g': 'x', 'fail': 2}]) != null && healthNote([{'k': 'selftest', 'g': 'x', 'fail': 2}, {'k': 'selftest', 'g': 'x', 'fail': 0}]) == null);
+    _check(evo, 'Main chat: an unbacked "I pushed it" is flagged, talk about its own code is not', () => Guard.reviewChat('I have pushed it and the build passed.', [boss]) != null && Guard.reviewChat('I fixed the bug in the code above.', [boss]) == null);
+
     const d = '1. Repo Doctor (offline)';
     final raw = _stamped(_sampleLines());
     final an = docAnalyse(raw);
@@ -171,6 +193,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
     _check(d, 'Evidence gate ignores spacing and case', () => docEvidenceOk(an.excerpt, 'PROCESS  completed with exit code 143.'));
     _check(d, 'Missing Python package is named', () => docAnalyse(_stamped(['starting', "ModuleNotFoundError: No module named 'pydub'", '##[error]Process completed with exit code 1.'])).near.any((x) => x.contains('pydub')));
     _check(d, 'Log with no error marker is handled', () => docAnalyse('line one\nline two').errLine.startsWith('(no error line'));
+    await _logGroup('1.', 'offline');
     if (mounted) setState(() => running = false);
   }
 
@@ -252,6 +275,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
       setState(() => step = 'Repo Doctor: log with no cause');
       await _doctorCase(g, 'Repo Doctor: refuses to guess when the log shows no cause', 'Run python amv_edit.py\n##[error]Process completed with exit code 1.', false);
     } finally {
+      await _logGroup('2.', 'live AI');
       if (mounted) setState(() => running = false);
     }
   }
@@ -329,6 +353,7 @@ class _SelfTestPageState extends State<SelfTestPage> {
         }
       }
     } finally {
+      await _logGroup('3.', 'agent probe');
       if (mounted) setState(() => running = false);
     }
   }

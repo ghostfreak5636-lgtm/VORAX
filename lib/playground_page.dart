@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'memory_store.dart';
 import 'grounding.dart';
+import 'metrics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'native_bridge.dart';
 import 'voice.dart';
@@ -381,6 +382,7 @@ class _PlaygroundPageState extends State<PlaygroundPage> {
     if (text.isNotEmpty && mode != 'chat') {
       final verdict = Guard.review(a.name, text, msgs, msgs.length - 1) ?? Guard.echo(a.name, text, msgs);
       Guard.record(a.name, verdict);
+      Metrics.countGuard(verdict != null && !verdict.startsWith('echo:'));
       if (verdict != null) {
         msgs.last['flag'] = verdict;
         _add('', 'Truth Guard: ${a.name} $verdict. The others will not treat that message as fact.', 'sys');

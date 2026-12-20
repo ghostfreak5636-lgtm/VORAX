@@ -32,6 +32,10 @@ import 'tasks_page.dart';
 import 'web_tools.dart';
 import 'upgrade_page.dart';
 import 'repo_doctor.dart';
+import 'grounding.dart';
+import 'metrics.dart';
+import 'learning.dart';
+import 'evolution_page.dart';
 import 'selftest_page.dart';
 import 'theme.dart';
 import 'connections.dart';
@@ -1671,6 +1675,7 @@ class _ChatPageState extends State<ChatPage> {
     _save();
     _pullThink(reply);
     if (autoSpeak && reply.text.isNotEmpty && !reply.text.startsWith('Error')) speak(reply.text, who: VoiceBox.whoFrom(reply.via));
+    if (!reply.text.startsWith('Error')) _checkClaims(reply);
     if (!reply.text.startsWith('Error')) _afterReply(reply, manual);
     if (!reply.text.startsWith('Error')) _afterPlayground(reply, manual);
     if (!reply.text.startsWith('Error')) _afterConnect(reply, manual);
@@ -1847,6 +1852,27 @@ class _ChatPageState extends State<ChatPage> {
     if (mounted) setState(() => reply.shown = '🎮 playground: $what');
     _save();
     if (mounted && !stopped) await _sendCore('[playground result]\n${out.length > 2500 ? out.substring(0, 2500) : out}', false, '🎮 playground result');
+  }
+
+  // Truth Guard for the main chat: a reply that says it ran, tested, pushed or deployed something, with no tool result
+  // before it, or that quotes numbers nobody gave, gets a visible warning. The AI is not blocked: you decide.
+  void _checkClaims(Msg reply) {
+    try {
+      final hist = <Map<String, dynamic>>[];
+      final resultRx = RegExp(r'^\[[a-z ]*results?\]');
+      for (final x in msgs) {
+        if (identical(x, reply)) break;
+        final isTool = x.role == 'user' && resultRx.hasMatch(x.text);
+        hist.add({'who': x.role == 'user' ? 'BOSS' : 'AI', 'text': x.text, 'kind': isTool ? 'tool' : (x.role == 'user' ? 'boss' : 'chat')});
+      }
+      final why = Guard.reviewChat(reply.text, hist);
+      Metrics.countGuard(why != null);
+      if (why != null) {
+        reply.flag = why;
+        if (mounted) setState(() {});
+        _save();
+      }
+    } catch (_) {}
   }
 
   Future<void> _afterReply(Msg reply, bool manual) async {
@@ -2060,6 +2086,13 @@ class _ChatPageState extends State<ChatPage> {
         final lang = (c['lang'] ?? 'js').toString();
         names.add('▶️ ran ${lang.toLowerCase().startsWith('p') ? 'Python' : 'JavaScript'}');
         r = await CodeRunner.run(lang, (c['code'] ?? '').toString());
+      } else if (a == 'learn_save') {
+        names.add('📚 learn_save');
+        r = await Notes.saveDraft((c['text'] ?? '').toString(), (c['source'] ?? '').toString());
+      } else if (a == 'learn_list') {
+        names.add('📚 learn_list');
+        final ns = await Notes.all();
+        r = ns.isEmpty ? 'no notes yet' : ns.map((n) => '${n.status}: ${n.text} (${n.source}, ${n.date})').join('\n');
       } else if (a == 'repo_diagnose' || a == 'repo_fix' || a == 'repo_check') {
         names.add('🩺 $a');
         r = await DoctorEngine.I.run(a, c, _confirmFile);
@@ -2749,6 +2782,8 @@ class _ChatPageState extends State<ChatPage> {
           MarkdownBody(data: shownText.isEmpty ? '...' : shownText, selectable: true),
           if (!me && m.via.isNotEmpty && m.text.isNotEmpty)
             Padding(padding: const EdgeInsets.only(top: 4), child: Text(m.via, style: const TextStyle(fontSize: 10, color: Colors.grey))),
+          if (!me && m.flag.isNotEmpty)
+            Padding(padding: const EdgeInsets.only(top: 4), child: Text('⚠ Unverified: ${m.flag}. Ask it to show proof, or check it yourself.', style: const TextStyle(fontSize: 11, color: Colors.orange))),
           if (me && m.text.isNotEmpty)
             Align(
               alignment: Alignment.centerRight,
@@ -2911,6 +2946,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'workshop':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const WorkshopPage()));
                   break;
+                case 'evolution':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const EvolutionPage()));
+                  break;
                 case 'selftest':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const SelfTestPage()));
                   break;
@@ -2952,6 +2990,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
               PopupMenuItem(value: 'codelab', child: ListTile(leading: Icon(Icons.terminal), title: Text('Code Lab (run code)'))),
               PopupMenuItem(value: 'workshop', child: ListTile(leading: Icon(Icons.construction), title: Text('Workshop (make things)'))),
+              PopupMenuItem(value: 'evolution', child: ListTile(leading: Icon(Icons.trending_up), title: Text('Evolution (health, lessons, notes)'))),
               PopupMenuItem(value: 'selftest', child: ListTile(leading: Icon(Icons.fact_check_outlined), title: Text('Self-Test (judge Vision)'))),
               PopupMenuItem(value: 'doctor', child: ListTile(leading: Icon(Icons.medical_services_outlined), title: Text('Repo Doctor (fix failed runs)'))),
               PopupMenuItem(value: 'upgrade', child: ListTile(leading: Icon(Icons.system_update), title: Text('Upgrade Vision (self-upgrade)'))),

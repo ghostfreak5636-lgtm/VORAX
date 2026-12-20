@@ -5,6 +5,9 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'grounding.dart';
 import 'native_bridge.dart';
+import 'safety.dart';
+import 'learning.dart';
+import 'metrics.dart';
 
 // REPO DOCTOR
 // The Playground agents cannot see GitHub, so they can never really fix a failed run: they can only talk about it.
@@ -206,8 +209,8 @@ Future<String> docAsk(String system, String user, int maxTokens, {int attempts =
                 'temperature': 0.1,
                 'max_tokens': tokens,
                 'messages': [
-                  {'role': 'system', 'content': sys},
-                  {'role': 'user', 'content': user},
+                  {'role': 'system', 'content': redact(sys)},
+                  {'role': 'user', 'content': redact(user)},
                 ]
               }))
           .timeout(timeout);
@@ -386,7 +389,8 @@ Future<_PlanResult?> _planFix(_Gh g, String branch, String workflowPath, String 
     for (var round = 0; round < 2; round++) {
       final ctx = StringBuffer();
       src.forEach((p, s) => ctx.writeln(docView(p, s, refs[p.split('/').last] ?? <int>[])));
-      final hintText = hints.isEmpty ? '' : 'Known failure patterns that match (hints, not proof):\n- ${hints.join("\n- ")}\n\n';
+      final notesBlock = await Notes.promptBlock();
+      final hintText = notesBlock + (hints.isEmpty ? '' : 'Known failure patterns that match (hints, not proof):\n- ${hints.join("\n- ")}\n\n');
       final listText = fileList.take(120).join('\n');
       final user = 'FAILED STEP LOG (real, from GitHub):\n$logText\n\n' + hintText + 'FILES IN THE REPO (you may only change these):\n$listText\n\n' + 'FILES YOU CAN SEE:\n' + ctx.toString();
       log(round == 0 ? 'Asking the AI for a grounded fix...' : 'Asking again with the extra files...');
@@ -687,8 +691,10 @@ class _RepoDoctorPageState extends State<RepoDoctorPage> {
               final p = await SharedPreferences.getInstance();
               await p.setInt('doc_tries', 0);
             } catch (_) {}
+            Metrics.log('doctor', {'v': 'FIXED'});
             if (mounted) setState(() => watchLine = 'FIXED, confirmed by GitHub: run #${r['run_number']} succeeded.');
           } else {
+            Metrics.log('doctor', {'v': 'NOT_FIXED'});
             if (mounted) setState(() => watchLine = 'NOT fixed: run #${r['run_number']} ended with "$concl". Tap Diagnose to read the new error.');
           }
           return;
@@ -907,7 +913,10 @@ class DoctorEngine {
       show.writeln('\n${e.file}\n- ${_cut(e.old, 160)}\n+ ${_cut(e.neu, 160)}');
     }
     show.write('\nCommit this to GitHub and start a new run?');
-    if (!await approve(show.toString())) return 'the user declined. Nothing was changed.';
+    if (!await approve(show.toString())) {
+      Metrics.log('doctor', {'v': 'DECLINED'});
+      return 'the user declined. Nothing was changed.';
+    }
     var msg = 'doctor: ${plan.cause}';
     if (msg.length > 70) msg = '${msg.substring(0, 70)}...';
     final r = await g.commit(branch, plan.proposal, msg);
@@ -978,8 +987,10 @@ class DoctorEngine {
         final p = await SharedPreferences.getInstance();
         await p.setInt('doc_tries', 0);
       } catch (_) {}
+      Metrics.log('doctor', {'v': 'FIXED'});
       return 'FIXED, confirmed by GitHub: run #$number succeeded.';
     }
+    Metrics.log('doctor', {'v': 'NOT_FIXED'});
     return 'NOT fixed: run #$number ended with "$concl". Use repo_diagnose to read the new error.';
   }
 

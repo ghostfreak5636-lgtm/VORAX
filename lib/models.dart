@@ -53,6 +53,7 @@ class Msg {
   String via = ''; // which provider answered, shown under the reply
   String think = ''; // what the AI thought before answering (when it shares it)
   int vote = 0; // 1 = thumbs up, -1 = thumbs down
+  String flag = ''; // set by the Truth Guard when the reply claims something that no tool result backs
 
   Msg(this.role, this.text, [List<String>? images, this.imgCount = 0]) : images = images ?? [];
 
@@ -67,6 +68,7 @@ class Msg {
         'via': via,
         'think': think,
         'vote': vote,
+        'flag': flag,
       };
 
   factory Msg.fromJson(Map<String, dynamic> m) {
@@ -81,6 +83,7 @@ class Msg {
     x.via = (m['via'] ?? '').toString();
     x.think = (m['think'] ?? '').toString();
     x.vote = (m['vote'] is num) ? (m['vote'] as num).toInt() : 0;
+    x.flag = (m['flag'] ?? '').toString();
     return x;
   }
 }

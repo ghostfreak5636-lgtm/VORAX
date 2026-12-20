@@ -91,6 +91,40 @@ class Guard {
     return 'names "${unsourced.first}" but no tool result or BOSS message ever contained it';
   }
 
+  // The main chat is not a team room: the AI often talks about code it just wrote, which is fine. So here only claims about
+  // things OUTSIDE the chat count (ran it, tested it, pushed, deployed, uploaded...) and numbers nobody gave.
+  static final RegExp _didExt = RegExp(
+      r"\b(?:i|we)(?:'ve| have)?\s+(?:just |already |successfully |now )?(?:pushed|deployed|uploaded|committed|published|merged|tested|ran|run|verified|confirmed|installed|saved|sent|posted)\b"
+      r"|\b(?:build|run|workflow|pipeline|upload|tests?|job)\s+(?:has\s+|have\s+)?(?:passed|succeeded|completed successfully|went green)\b"
+      r"|[✅✔☑]\s*\**\s*(?:deployed|shipped|merged|released|passed|verified|success\w*)"
+      r"|\b(?:analytics|channel stats|retention|watch time|subscribers|views)\b[^.\n]{0,80}\d",
+      caseSensitive: false);
+
+  static String? reviewChat(String text, List<Map<String, dynamic>> msgs) {
+    if (_hedge.hasMatch(text)) return null;
+    final end = msgs.length;
+    final from = end > 8 ? end - 8 : 0;
+    var proof = false;
+    for (var i = from; i < end; i++) {
+      final k = (msgs[i]['kind'] ?? '').toString();
+      if (k == 'tool' || k == 'receipt') proof = true;
+    }
+    if (!proof && _didExt.hasMatch(text)) {
+      return 'says it did something outside the chat (ran, tested, pushed, deployed...), but no tool result backs it';
+    }
+    final src = StringBuffer();
+    for (final m in msgs) {
+      final k = (m['kind'] ?? '').toString();
+      if (k == 'tool' || k == 'receipt' || k == 'boss') src.write(' ${m['text']}');
+    }
+    final srcText = src.toString().toLowerCase();
+    for (final m in _stat.allMatches(text)) {
+      final t = m.group(0)!.toLowerCase().trim();
+      if (!srcText.contains(t)) return 'quotes "$t", which no tool result or message of yours contained';
+    }
+    return null;
+  }
+
   static Set<String> _words(String t) => RegExp(r'[a-z0-9]{4,}').allMatches(t.toLowerCase()).map((m) => m.group(0)!).toSet();
 
   // Copying another agent almost word for word is a loop, not a lie: flagged, but it does not count as a strike.
