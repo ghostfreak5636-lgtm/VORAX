@@ -172,6 +172,16 @@ jobs:
                     'Never remove a feature to hide an error. Reply ONLY in this exact format, one block per change, nothing else:\n'
                     '=== EDIT lib/file.dart\n--- OLD\nlines copied EXACTLY from the code shown (2 to 12 lines, must occur once in the file)\n--- NEW\nthe corrected lines (never empty)\n=== END')
 
+          # the fixer reads what earlier fixes taught (lessons.json), so it does not repeat an old mistake
+          try:
+              sys.path.insert(0, 'tools')
+              import lessons as _L
+              _rules = [l['rule'] for l in _L.load()[-8:] if l.get('rule')]
+              if _rules:
+                  SYSTEM += '\nRules learned from earlier build errors in this repo (never repeat them):\n- ' + '\n- '.join(_rules)
+          except Exception:
+              pass
+
           def window(path, wanted):
               src = open(path, encoding='utf-8').read().split('\n')
               spans = sorted((max(1, l - 30), min(len(src), l + 30)) for l in wanted)
@@ -242,9 +252,23 @@ jobs:
 
           sh(['git', 'config', 'user.name', 'github-actions'])
           sh(['git', 'config', 'user.email', 'actions@users.noreply.github.com'])
+          # ---- lessons: write down what went wrong, with the evidence, so it is not repeated
+          lesson_note = ''
+          try:
+              import lessons
+              rc_d, diff_text = sh(['git', 'diff', '-U0', '--', 'lib'])
+              made = lessons.record_fix(errs0, cur, diff_text, ask, head.strip()[:7])
+              if made:
+                  lesson_note = '\n\n' + '\n'.join('Lesson: ' + m['rule'] for m in made)
+                  say('## Lessons recorded\n' + '\n'.join('- ' + m['rule'] + ('' if m['pattern'] else ' (note only, no proven check)') for m in made))
+          except Exception as ex:
+              say('Lessons could not be recorded: ' + type(ex).__name__)
           sh(['git', 'add', 'lib'])
+          for extra in ('lessons.json', 'LESSONS.md'):
+              if os.path.exists(extra):
+                  sh(['git', 'add', extra])
           msg = 'autofix: Dart errors %d -> %d' % (len(errs0), len(cur))
-          sh(['git', 'commit', '-m', msg])
+          sh(['git', 'commit', '-m', msg + lesson_note])
           rc, out = sh(['git', 'push', 'origin', 'HEAD:' + BRANCH])
           if rc != 0:
               say('## Auto-fix could not push\n```\n' + out[-600:] + '\n```')

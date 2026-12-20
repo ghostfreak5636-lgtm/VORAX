@@ -5,10 +5,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'lib/grounding.dart'
-      - 'lib/repo_doctor.dart'
-      - 'lib/web_tools.dart'
-      - 'tools/logic_tests/**'
+      - 'lib/**'
+      - 'lessons.json'
+      - 'tools/**'
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,3 +22,7 @@ jobs:
         run: |
           dart pub get
           dart run bin/main.dart | tee result.txt
+      - name: Lessons engine tests
+        run: python3 -m unittest discover -s tools -p "test_*.py"
+      - name: Does the code repeat a mistake Auto-fix already learned from?
+        run: python3 tools/lessons.py check
