@@ -1,0 +1,38 @@
+{
+ "lessons": [
+  {
+   "id": "num-shadow",
+   "date": "2026-12-19",
+   "code": "manual",
+   "error": "a local variable named num hides the type num, so `as num` casts in the same block stop compiling (caught in review of repo_doctor.dart)",
+   "file": "lib/repo_doctor.dart",
+   "rule": "Never name a local variable num: it hides the type num and breaks any `as num` cast in that block; use number.",
+   "pattern": "\\b(?:final|var)\\s+num\\s*=",
+   "status": "manual",
+   "source": "manual: found in review, Dec 19 2026",
+   "removed": [
+    "    final num = r['run_number'];"
+   ],
+   "added": [
+    "    final number = r['run_number'];"
+   ]
+  },
+  {
+   "id": "strict-json",
+   "date": "2026-12-19",
+   "code": "manual",
+   "error": "a tool call written by an AI had real line breaks inside its code string; strict jsonDecode rejected it and the failure was swallowed, so the chat printed raw text (seen on the phone)",
+   "file": "lib/web_tools.dart",
+   "rule": "Never parse text written by an AI with plain jsonDecode: use looseJson(), and report blocks that still cannot be read back to the AI.",
+   "pattern": "jsonDecode\\(m\\.group\\(1\\)!\\.trim\\(\\)\\)",
+   "status": "manual",
+   "source": "manual: found on the phone, Dec 19 2026",
+   "removed": [
+    "      final j = jsonDecode(m.group(1)!.trim());"
+   ],
+   "added": [
+    "      final j = looseJson(m.group(1)!.trim());"
+   ]
+  }
+ ]
+}
