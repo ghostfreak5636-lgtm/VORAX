@@ -3,6 +3,10 @@ import 'dart:io';
 import '../lib/grounding.dart';
 import '../lib/doc_logic.dart';
 import '../lib/tool_parse.dart';
+import '../lib/safety.dart';
+import '../lib/lessons.dart';
+import '../lib/learning.dart';
+import '../lib/metrics.dart';
 
 int pass = 0, fail = 0;
 void t(String name, bool ok, [String note = '']) {
@@ -11,7 +15,7 @@ void t(String name, bool ok, [String note = '']) {
 }
 Map<String, dynamic> m(String who, String text, String kind) => {'who': who, 'text': text, 'kind': kind};
 
-void main() {
+Future<void> main() async {
   final boss = m('BOSS', 'fix the amv run', 'boss');
   print('--- Guard (real Dart regex engine)');
   t('claim with no proof flagged', Guard.review('AMV', "I've fixed it and the run passed.", [boss]) != null);
@@ -72,6 +76,79 @@ void main() {
   t('escaped quotes survive', WebTools.parse('```tool\n{"action":"run_code","lang":"py","code":"print(\\"hi\\")"}\n```')[0]['code'] == 'print("hi")');
   t('one-line call still fine', WebTools.parse('```tool\n{"action":"web_search","query":"x"}\n```').length == 1);
   t('broken block reported', WebTools.parse('```tool\n{"action": run_code}\n```').isEmpty && WebTools.unreadable('```tool\n{"action": run_code}\n```') == 1);
+
+  print('--- Safety tiers (what the self-update AI may touch)');
+  Tier tr(String p) => tierOf(p).tier;
+  final tierCases = {
+    'lib/main.dart': Tier.free, 'lib/new_screen.dart': Tier.free, 'README.md': Tier.free, 'docs/notes.md': Tier.free, 'tools/other.py': Tier.free,
+    '.github/workflows/build.yml': Tier.warn, 'pubspec.yaml': Tier.warn, 'android/app/build.gradle': Tier.warn,
+    'lib/upgrade_page.dart': Tier.locked, 'lib/grounding.dart': Tier.locked, 'lib/repo_doctor.dart': Tier.locked, 'lib/selftest_page.dart': Tier.locked,
+    'lib/safety.dart': Tier.locked, 'lessons.json': Tier.locked, 'tools/lessons.py': Tier.locked, 'tools/logic_tests/bin/main.dart': Tier.locked,
+    '.github/workflows/autofix.yml': Tier.locked, '.github/workflows/logic-tests.yml': Tier.locked, 'signing/vorax.jks': Tier.locked, 'native.zip': Tier.locked,
+    '.env': Tier.locked, 'lib/my_secrets.dart': Tier.locked, 'lib/../x.dart': Tier.locked, '/etc/passwd': Tier.locked, 'key.properties': Tier.locked,
+  };
+  tierCases.forEach((p, want) => t('tier of $p = ${want.name}', tr(p) == want, 'got ${tr(p).name}'));
+  t('worstTier picks locked over warn over free', worstTier(['lib/a.dart', 'pubspec.yaml']) == Tier.warn && worstTier(['lib/a.dart', 'lessons.json']) == Tier.locked && worstTier(['lib/a.dart']) == Tier.free);
+  t('lockedSummary names the judges', lockedSummary().contains('lib/upgrade_page.dart') && lockedSummary().contains('secrets'));
+  t('token removed (fine-grained)', !redact('use github_pat_11ABCDEFG0123456789abcdefghij_klmnopqrstuvwxyz0123456789 now').contains('github_pat_'));
+  t('token removed (classic)', !redact('ghp_abcdefghijklmnopqrstuvwxyz0123456789').contains('ghp_'));
+  t('google key removed', !redact('key AIzaSyA1234567890abcdefghijklmnopqrstuv end').contains('AIza'));
+  t('openai-style key removed', !redact('sk-abcdefghijklmnopqrstuvwx1234').contains('sk-abc'));
+  t('assignment removed', redact('api_key = "abcd1234efgh5678ijkl"').contains('[removed]') && !redact('api_key = "abcd1234efgh5678ijkl"').contains('abcd1234'));
+  t('normal text untouched', redact('The token field is empty, add a key in settings.') == 'The token field is empty, add a key in settings.');
+
+  print('--- Lessons (read from the real lessons.json)');
+  final ls = parseLessons(File('../../lessons.json').readAsStringSync());
+  t('real lessons.json parses', ls.length >= 2, '${ls.length} lessons');
+  t('repeat of the num mistake is caught', lessonViolations("  final num = r['run_number'];", ls).isNotEmpty);
+  t('the fixed version passes', lessonViolations("  final number = r['run_number'];", ls).isEmpty);
+  t('strict jsonDecode of AI text is caught', lessonViolations('final j = jsonDecode(m.group(1)!.trim());', ls).isNotEmpty);
+  t('looseJson version passes', lessonViolations('final j = looseJson(m.group(1)!.trim());', ls).isEmpty);
+  t('a broken pattern never crashes', lessonViolations('abc', [Lesson('x', '', '', '', '', 'rule rule rule', '(unclosed', '', [], [])]).isEmpty);
+  final blk = lessonsBlock(ls, 'the tool json parse keeps failing');
+  t('lessonsBlock puts the relevant lesson first', blk.indexOf('jsonDecode') >= 0 && blk.indexOf('jsonDecode') < blk.indexOf('num'), blk.split('\n').take(3).join(' | '));
+  t('no lessons => no block', lessonsBlock([], 'x') == '');
+  t('garbage lessons file => empty, no crash', parseLessons('not json').isEmpty && parseLessons('{"lessons": 5}').isEmpty);
+
+  print('--- Learned notes (internet drafts)');
+  t('cleanNote strips control characters and caps length', cleanNote('a\u0000b\n\nc') == 'a b c' && cleanNote('x' * 900).length <= 403);
+  t('source must be a real link', validSource('https://ai.google.dev/gemini-api/docs/models') && !validSource('javascript:alert(1)') && !validSource('not a link') && !validSource(''));
+  t('short note refused', (await Notes.saveDraft('too short', 'https://example.com/a')).startsWith('error'));
+  t('note without source refused', (await Notes.saveDraft('Gemini 2.5 flash is retired for new users.', '')).startsWith('error'));
+  final saved = await Notes.saveDraft('Model gemini-2.5-flash is no longer available to new users.', 'https://ai.google.dev/gemini-api/docs/models');
+  t('valid note saved as a DRAFT', saved.contains('DRAFT'), saved);
+  t('same note not saved twice', (await Notes.saveDraft('Model gemini-2.5-flash is no longer available to new users.', 'https://ai.google.dev/gemini-api/docs/models')).contains('already'));
+  t('drafts are NOT shown to the AI', (await Notes.promptBlock()) == '');
+  final all0 = await Notes.all();
+  await Notes.setStatus(all0.first.id, 'confirmed');
+  final pb = await Notes.promptBlock();
+  t('confirmed notes are shown, with source and date', pb.contains('no longer available') && pb.contains('ai.google.dev') && RegExp(r'\d{4}-\d\d-\d\d').hasMatch(pb), pb);
+  await Notes.delete(all0.first.id);
+  t('deleted note is gone', (await Notes.all()).isEmpty);
+
+  print('--- Metrics and health');
+  Map<String, dynamic> ev(String g, int p, int w, int f) => {'t': '2026-12-19T10:00:00', 'k': 'selftest', 'g': g, 'pass': p, 'warn': w, 'fail': f};
+  t('no history => no warning', healthNote([]) == null && healthNote([ev('A', 5, 0, 0)]) == null);
+  t('same or better => no warning', healthNote([ev('A', 5, 0, 1), ev('A', 6, 0, 0)]) == null);
+  final hw = healthNote([ev('A', 6, 0, 0), ev('A', 4, 0, 2), ev('B', 3, 0, 0)]);
+  t('more failures than before => warning names the group', hw != null && hw.contains('A') && hw.contains('2 failing now'), '$hw');
+  final sm = summarize([ev('1. Guard', 20, 0, 0), {'t': '2026-12-19T11:00:00', 'k': 'doctor', 'v': 'FIXED'}, {'t': '2026-12-19T11:00:00', 'k': 'doctor', 'v': 'NOT_FIXED'}, {'t': '2026-12-19T11:00:00', 'k': 'upgrade', 'v': 'committed'}, {'t': '2026-12-19T11:00:00', 'k': 'upgrade', 'v': 'build_ok'}], 200, 14);
+  t('summary shows guard rate, doctor success, updates', sm.contains('7.0%') && sm.contains('50% success') && sm.contains('1 built OK'), sm);
+  await Metrics.logSelfTest('G1', 10, 0, 0);
+  await Metrics.logSelfTest('G1', 8, 0, 2);
+  await Metrics.countGuard(true);
+  await Metrics.countGuard(false);
+  t('stored events give a health warning', (await Metrics.healthWarning()) != null);
+  t('stored summary mentions the guard counters', (await Metrics.summary()).contains('1 of 2 replies flagged'), await Metrics.summary());
+
+  print('--- Main-chat claim check');
+  final u = m('BOSS', 'make me a function', 'boss');
+  t('chat: "I have pushed it to GitHub" with no tool is flagged', Guard.reviewChat('Done! I have pushed it to GitHub and the build passed.', [u]) != null);
+  t('chat: same sentence AFTER a tool result is allowed', Guard.reviewChat('I have pushed it to GitHub.', [u, m('BOSS', '[tool results] pushed ok', 'tool')]) == null);
+  t('chat: "I fixed the bug in the code above" (about its own text) is NOT flagged', Guard.reviewChat('I fixed the bug in the code above: the loop now stops at the end.', [u]) == null);
+  t('chat: invented views number flagged', Guard.reviewChat('Your last video got 1200 views and was a hit.', [u]) != null);
+  t('chat: honest hedge allowed', Guard.reviewChat("I can't verify the build; please run it and tell me the result.", [u]) == null);
+  t('chat: a model name in normal explanation is not flagged', Guard.reviewChat('You could try gemini-2.5-flash for this, it is cheap.', [u]) == null);
   print('\nRESULT: $pass passed, $fail failed');
   if (fail > 0) exit(1);
 }
