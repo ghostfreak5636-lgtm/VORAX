@@ -1,4 +1,6 @@
-name: shared_preferences
-version: 0.0.1
+name: dtest
 environment:
   sdk: ">=3.0.0 <4.0.0"
+dependencies:
+  shared_preferences:
+    path: stubs/shared_preferences
