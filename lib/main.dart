@@ -595,7 +595,7 @@ const presets = <String, List<String>>{
   'Rewind': ['https://api.rewind.ai/v1', 'qwen/qwen3.5-9b'],
   'OpenRouter': ['https://openrouter.ai/api/v1', 'openrouter/auto'],
   'OpenAI': ['https://api.openai.com/v1', 'gpt-4o'],
-  'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-3.5-flash-lite'],
+  'Gemini (free, vision)': ['https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini-3.8-flash'],
   'OpenRouter free vision': ['https://openrouter.ai/api/v1', 'qwen/qwen2.5-vl-32b-instruct:free'],
   'NVIDIA (free, vision)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
   'NVIDIA (free, strongest)': ['https://integrate.api.nvidia.com/v1', 'nvidia/nemotron-3-ultra-550b-a55b'],
@@ -1410,7 +1410,18 @@ class _ChatPageState extends State<ChatPage> {
       return _Verdict('${p.name} needs more credits/cheaper model');
     }
     if (status == 404) {
-      return _Verdict('${p.name}: model or endpoint not found — check the model name');
+      // Keep the provider's actual response visible: 404 can mean a retired model,
+      // an unsupported endpoint path, or project-specific model access.
+      var detail = '';
+      try {
+        final decoded = jsonDecode(body);
+        final error = decoded is Map ? decoded['error'] : null;
+        if (error is Map) detail = (error['message'] ?? error['status'] ?? '').toString();
+        if (detail.isEmpty && error is String) detail = error;
+      } catch (_) {}
+      if (detail.isEmpty) detail = body.trim();
+      if (detail.length > 180) detail = detail.substring(0, 180);
+      return _Verdict('${p.name}: model or endpoint not found${detail.isEmpty ? ' — check the model name and endpoint' : ' — $detail'}');
     }
     if (status == 400 && (body.contains('must be a string') || body.contains('Too many images'))) {
       return _Verdict('${p.name} can\'t handle this message shape (images/format)');
@@ -1420,6 +1431,21 @@ class _ChatPageState extends State<ChatPage> {
     }
     if (status == 401 || status == 403) {
       return _Verdict('${p.name}: auth failed — check its API key');
+    }
+    if (status >= 500) {
+      // Smart gateway 502 responses contain the upstream model failures. Do not
+      // discard that diagnostic payload; it is essential to distinguish a dead
+      // model from a provider outage or a bad upstream URL.
+      var detail = '';
+      try {
+        final decoded = jsonDecode(body);
+        final error = decoded is Map ? decoded['error'] : null;
+        if (error is Map) detail = (error['message'] ?? error['status'] ?? '').toString();
+        if (detail.isEmpty && error is String) detail = error;
+      } catch (_) {}
+      if (detail.isEmpty) detail = body.trim();
+      if (detail.length > 220) detail = detail.substring(0, 220);
+      return _Verdict('${p.name}: error $status${detail.isEmpty ? '' : ' — $detail'}');
     }
     return _Verdict('${p.name}: error $status');
   }
