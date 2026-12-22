@@ -39,6 +39,7 @@ import 'evolution_page.dart';
 import 'selftest_page.dart';
 import 'theme.dart';
 import 'connections.dart';
+import 'multi_agent_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2945,6 +2946,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'playground':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const PlaygroundPage()));
                   break;
+                case 'missions':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const MultiAgentPage()));
+                  break;
                 case 'game':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const GamePage()));
                   break;
@@ -2999,6 +3003,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'look', child: ListTile(leading: Icon(Icons.palette_outlined), title: Text('Look and background'))),
               PopupMenuItem(value: 'stick', child: ListTile(leading: Icon(Icons.directions_run), title: Text('Stick animator'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
+              PopupMenuItem(value: 'missions', child: ListTile(leading: Icon(Icons.hub), title: Text('Vision Agent Command Centre'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
               PopupMenuItem(value: 'tasks', child: ListTile(leading: Icon(Icons.schedule), title: Text('Scheduled tasks'))),
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
