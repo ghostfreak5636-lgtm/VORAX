@@ -39,7 +39,6 @@ import 'evolution_page.dart';
 import 'selftest_page.dart';
 import 'theme.dart';
 import 'connections.dart';
-import 'multi_agent_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -789,20 +788,6 @@ class _ChatPageState extends State<ChatPage> {
       } catch (_) {
         providers = [];
       }
-    }
-    // Migrate saved Gemini providers that still point at the retired 2.5 Flash
-    // model. Updating the preset alone does not change providers already saved
-    // on a device, so fix only this exact obsolete model identifier.
-    var migratedGeminiModel = false;
-    for (final provider in providers) {
-      final googleEndpoint = provider.url.toLowerCase().contains('generativelanguage.googleapis.com');
-      if (googleEndpoint && provider.model.trim() == 'gemini-2.5-flash') {
-        provider.model = 'gemini-3.5-flash-lite';
-        migratedGeminiModel = true;
-      }
-    }
-    if (migratedGeminiModel) {
-      await p.setString('providers', jsonEncode(providers.map((e) => e.toJson()).toList()));
     }
     if (providers.isEmpty) {
       providers = [Provider('Unli', presets['Unli']![0], '', presets['Unli']![1])];
@@ -2335,9 +2320,26 @@ class _ChatPageState extends State<ChatPage> {
                   try {
                     final base = helperUrl.replaceAll(RegExp(r'/+$'), '');
                     final r = await http.get(Uri.parse('$base/ping'), headers: {'X-Helper-Key': helperKey}).timeout(const Duration(seconds: 6));
-                    msg = r.statusCode == 200
-                        ? 'Laptop answered. The link works.'
-                        : (r.statusCode == 401 ? 'The laptop answered, but the key is wrong.' : 'The laptop answered with error ${r.statusCode}.');
+                    if (r.statusCode == 200) {
+                      final body = r.body;
+                      try {
+                        final data = jsonDecode(body);
+                        if (data is Map && data['name'] == 'vision-helper') {
+                          msg = 'Laptop helper connected successfully. Legacy computer actions are available.';
+                        } else {
+                          msg = 'An HTTP service answered at this address, but it does not identify itself as Vision Helper. Check the laptop IP and port 8799.';
+                        }
+                      } catch (_) {
+                        msg = 'An HTTP service answered, but its /ping response was not valid JSON. Check that this is the Vision Helper on port 8799.';
+                      }
+                    } else if (r.statusCode == 401) {
+                      msg = 'The laptop helper answered, but the helper key is incorrect.';
+                    } else if (r.statusCode == 404) {
+                      msg = 'HTTP 404: this address/port is not serving the expected Vision Helper /ping endpoint. Check the laptop IP, port 8799, and that windows_helper.py (not another server) is running.';
+                    } else {
+                      final detail = r.body.length > 240 ? r.body.substring(0, 240) : r.body;
+                      msg = 'Laptop helper returned HTTP ${r.statusCode}: $detail';
+                    }
                   } catch (e) {
                     msg = 'No answer from the laptop. Check: helper window open, phone on the same Wi-Fi, firewall set to Private networks, address typed exactly as the helper printed it.';
                   }
@@ -2946,9 +2948,6 @@ class _ChatPageState extends State<ChatPage> {
                 case 'playground':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const PlaygroundPage()));
                   break;
-                case 'missions':
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const MultiAgentPage()));
-                  break;
                 case 'game':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const GamePage()));
                   break;
@@ -3003,7 +3002,6 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'look', child: ListTile(leading: Icon(Icons.palette_outlined), title: Text('Look and background'))),
               PopupMenuItem(value: 'stick', child: ListTile(leading: Icon(Icons.directions_run), title: Text('Stick animator'))),
               PopupMenuItem(value: 'playground', child: ListTile(leading: Icon(Icons.groups), title: Text('Playground (AI team)'))),
-              PopupMenuItem(value: 'missions', child: ListTile(leading: Icon(Icons.hub), title: Text('Vision Agent Command Centre'))),
               PopupMenuItem(value: 'game', child: ListTile(leading: Icon(Icons.sports_esports), title: Text('AI board game (offline)'))),
               PopupMenuItem(value: 'tasks', child: ListTile(leading: Icon(Icons.schedule), title: Text('Scheduled tasks'))),
               PopupMenuItem(value: 'phoneagent', child: ListTile(leading: Icon(Icons.phone_android), title: Text('Phone helper (alarms, texts...)'))),
