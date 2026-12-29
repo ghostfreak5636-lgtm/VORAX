@@ -11,11 +11,7 @@ on:
         required: true
         default: false
         type: boolean
-      publish_release:
-        description: Publish a signed APK to GitHub Releases from main.
-        required: true
-        default: false
-        type: boolean
+
 permissions:
   contents: read
 concurrency:
@@ -244,6 +240,7 @@ jobs:
           ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
           set -euo pipefail
+          set +x
           for name in ANDROID_SIGNING_KEYSTORE_B64 ANDROID_SIGNING_STORE_PASSWORD ANDROID_SIGNING_KEY_PASSWORD ANDROID_SIGNING_KEY_ALIAS; do
             if [ -z "${!name:-}" ]; then
               echo "::error::$name is not configured; refusing to sign."
@@ -252,58 +249,19 @@ jobs:
           done
           trap 'rm -f "$RUNNER_TEMP/vorax-signing.jks"' EXIT
           printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/vorax-signing.jks"
+          chmod 600 "$RUNNER_TEMP/vorax-signing.jks"
           BT="$ANDROID_HOME/build-tools/35.0.0"
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass "pass:$ANDROID_SIGNING_STORE_PASSWORD" --key-pass "pass:$ANDROID_SIGNING_KEY_PASSWORD" --out Vision-signed.apk unsigned/unsigned.apk
-          "$BT/apksigner" verify --print-certs Vision-signed.apk | grep -i "SHA-256"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass env:ANDROID_SIGNING_STORE_PASSWORD --key-pass env:ANDROID_SIGNING_KEY_PASSWORD --out Vision-signed.apk unsigned/unsigned.apk
+          expected_fp="$JAVA_HOME/bin/keytool" -list -v -keystore "$RUNNER_TEMP/vorax-signing.jks" -alias "$ANDROID_SIGNING_KEY_ALIAS" -storepass:env ANDROID_SIGNING_STORE_PASSWORD -keypass:env ANDROID_SIGNING_KEY_PASSWORD | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
+          actual_fp="$BT/apksigner" verify --print-certs Vision-signed.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
+          if [ -z "$expected_fp" ] || [ -z "$actual_fp" ] || [ "$expected_fp" != "$actual_fp" ]; then
+            echo "::error::Signed APK certificate does not match the configured existing keystore."
+            exit 1
+          fi
+          echo "APK signature verified against the existing keystore certificate."
       - name: Upload signed personal APK
         uses: actions/upload-artifact@v4
         with:
           name: vision-apk-signed-existing-key
-          path: Vision-signed.apk
-          retention-days: 7
-
-  release:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' }}
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: vision-apk-unsigned
-          path: unsigned
-      - uses: android-actions/setup-android@v3
-      - name: Install Android signing tools
-        run: sdkmanager "build-tools;35.0.0"
-      - name: Sign using approved repository secrets
-        env:
-          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
-          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
-          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
-          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          for name in ANDROID_SIGNING_KEYSTORE_B64 ANDROID_SIGNING_STORE_PASSWORD ANDROID_SIGNING_KEY_PASSWORD ANDROID_SIGNING_KEY_ALIAS; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::$name is not configured; refusing to sign or publish."
-              exit 1
-            fi
-          done
-          printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/vorax-signing.jks"
-          BT="$ANDROID_HOME/build-tools/35.0.0"
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass "pass:$ANDROID_SIGNING_STORE_PASSWORD" --key-pass "pass:$ANDROID_SIGNING_KEY_PASSWORD" --out Vision-signed.apk unsigned/unsigned.apk
-          "$BT/apksigner" verify --print-certs Vision-signed.apk | grep -i "SHA-256"
-      - name: Publish APK release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="build-${{ github.run_number }}"
-          cp Vision-signed.apk "Vision-$TAG.apk"
-          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }}" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}" --repo "${{ github.repository }}"
-      - name: Upload signed APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: vision-apk-signed
           path: Vision-signed.apk
           retention-days: 7
