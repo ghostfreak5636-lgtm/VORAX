@@ -1593,7 +1593,7 @@ class _ChatPageState extends State<ChatPage> {
         final res = await retryBounded<http.StreamedResponse>(
           action: () async {
             final req = http.Request('POST', requestUri);
-            req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer \${p.key}'});
+            req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
             req.body = requestBody;
             return activeClient.send(req).timeout(requestTimeout);
           },
