@@ -12,8 +12,8 @@ Flutter chat app + the OMNILINK gateway (Kotlin) in one APK, built by GitHub Act
 - Build: arm64 only, Gradle caching, and an automatic fallback build (without the on-device engine) if the engine ever fails to compile. Look for the warning in the Actions log.
 
 ## Build
-1. Run **Create signing key** once (keeps updates installing over the old app).
-2. Push; the **Build APK** workflow produces `vision-apk`.
+1. Review [the signing migration guide](docs/SIGNING_MIGRATION.md) before creating or changing signing credentials.
+2. Pushes build an unsigned APK artifact. A signed GitHub Release requires an owner-approved signing identity, configured Actions secrets, and a manual release workflow run on `main`.
 3. `native.zip` holds the Kotlin sources. Edit them by unzipping, changing, and zipping again.
 
 ## Which model?
@@ -25,6 +25,6 @@ Flutter chat app + the OMNILINK gateway (Kotlin) in one APK, built by GitHub Act
 Gemma needs a free Hugging Face token (paste it on the On-device models screen). Own `.litertlm` files placed in the app's models folder are listed automatically.
 
 ## Security notes
-- `signing/` contains the app signing key. Keep this repository **private**; anyone with it can publish apps that update yours.
+- The formerly tracked Android signing identity was exposed while this repository was public. Treat it as compromised. Current tracked signing files have been removed from this development branch, but Git history and previously signed APKs remain. Follow the signing migration guide before publishing another signed APK.
 - The gateway only listens on 127.0.0.1 and needs a key.
-- Nothing here could be compiled in the build sandbox. If a build fails, open the failed step's log and send it over.
+- GitHub Actions runs the helper protocol, app logic, lessons, and Flutter analysis checks. Signed release builds remain gated by the migration described above.

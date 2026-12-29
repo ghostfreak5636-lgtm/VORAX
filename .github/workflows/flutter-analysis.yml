@@ -1,0 +1,27 @@
+name: Flutter analysis
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/**'
+      - 'lib/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+permissions:
+  contents: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Resolve app dependencies
+        run: flutter pub get
+      - name: Generate Dart logic test inputs
+        run: python3 Tools/logic_tests/extract.py
+      - name: Analyze Flutter application
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings

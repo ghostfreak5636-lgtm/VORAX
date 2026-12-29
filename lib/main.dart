@@ -13,6 +13,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'voice.dart';
 import 'policy.dart';
 import 'package:http/http.dart' as http;
+import 'provider_retry.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
@@ -1577,9 +1578,8 @@ class _ChatPageState extends State<ChatPage> {
         client = http.Client();
         final base = p.url.replaceAll(RegExp(r'/+$'), '');
         final onDev = p.isOnDevice;
-        final req = http.Request('POST', Uri.parse('$base/chat/completions'));
-        req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
-        req.body = jsonEncode({
+        final requestUri = Uri.parse('$base/chat/completions');
+        final requestBody = jsonEncode({
           'model': p.model,
           'stream': true,
           'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
@@ -1588,7 +1588,19 @@ class _ChatPageState extends State<ChatPage> {
             ..._buildMessages(p, hist, um),
           ],
         });
-        final res = await client!.send(req).timeout(Duration(seconds: (onDev ? 240 : (p.isSmart ? 180 : 90)) + bigSecs));
+        final requestTimeout = Duration(seconds: (onDev ? 240 : (p.isSmart ? 180 : 90)) + bigSecs);
+        final activeClient = client!;
+        final res = await retryBounded<http.StreamedResponse>(
+          action: () async {
+            final req = http.Request('POST', requestUri);
+            req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'});
+            req.body = requestBody;
+            return activeClient.send(req).timeout(requestTimeout);
+          },
+          shouldRetry: (error) => error is TimeoutException || error is io.SocketException || error is http.ClientException,
+          maxAttempts: 2,
+          delay: const Duration(milliseconds: 500),
+        );
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
@@ -1653,6 +1665,9 @@ class _ChatPageState extends State<ChatPage> {
           break;
         }
         final em = e.toString();
+        if (e is TimeoutException || e is io.SocketException || e is http.ClientException) {
+          p.cooldownUntil = DateTime.now().add(transientProviderCooldown(onDevice: p.isOnDevice));
+        }
         failed(
             p,
             p.isOnDevice && (em.contains('Connection') || em.contains('SocketException'))

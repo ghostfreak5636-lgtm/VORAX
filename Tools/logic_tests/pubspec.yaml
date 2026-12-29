@@ -3,4 +3,4 @@ environment:
   sdk: ">=3.0.0 <4.0.0"
 dependencies:
   shared_preferences:
-    path: stubs/shared_preferences
+    path: Stubs/shared_preferences

@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   fix:
-    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,7 +174,7 @@ jobs:
 
           # the fixer reads what earlier fixes taught (lessons.json), so it does not repeat an old mistake
           try:
-              sys.path.insert(0, 'tools')
+              sys.path.insert(0, 'Tools')
               import lessons as _L
               _rules = [l['rule'] for l in _L.load()[-8:] if l.get('rule')]
               if _rules:
