@@ -8,6 +8,8 @@ os.makedirs(out, exist_ok=True)
 def rd(n): return open(os.path.join(lib, n), encoding="utf-8").read()
 def wr(n, t): open(os.path.join(out, n), "w", encoding="utf-8").write(t)
 wr("grounding.dart", rd("grounding.dart"))
+for name in ("safety.dart", "lessons.dart", "learning.dart", "metrics.dart"):
+    wr(name, rd(name))
 rd_ = rd("repo_doctor.dart")
 wr("doc_logic.dart", "import 'dart:convert';\n\n" + rd_[rd_.index("class _Known {"):rd_.index("class _DEdit {")])
 w = rd("web_tools.dart")
