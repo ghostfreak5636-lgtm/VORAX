@@ -7,10 +7,11 @@ import 'native_bridge.dart';
 
 class MissionAgent {
   final String id;
+  String worker;
   String status;
   String task;
   String report;
-  MissionAgent(this.id, {this.status = 'waiting', this.task = '', this.report = ''});
+  MissionAgent(this.id, {String? worker, this.status = 'waiting', this.task = '', this.report = ''}) : worker = worker ?? id;
 }
 
 class MultiAgentPage extends StatefulWidget {
@@ -105,6 +106,13 @@ class _MultiAgentPageState extends State<MultiAgentPage> {
     return c.length > 7000 ? c.substring(0, 7000) : c;
   }
 
+  String _workerPrompt(MissionAgent a, String goal) =>
+      'MISSION ID: ${DateTime.now().microsecondsSinceEpoch}\\n'
+      'You are a specialist worker for Vision. Work only on your assigned task using the context supplied in this conversation. This integration does not give you file, shell, machine, or test-runner access. Do not claim that you inspected or modified files or ran tests unless the evidence is present in this conversation.\\n'
+      'Return these eight headings and state "None" or "Not available in this text-only run" where applicable: '
+      '1. Assigned task; 2. Files inspected; 3. Files modified; 4. Actions performed; '
+      '5. Tests executed; 6. Test results; 7. Errors encountered; 8. Remaining work.\\n\\n'
+      'ASSIGNED TASK:\\n${a.task}\\n\\nOVERALL OWNER GOAL:\\n$goal';
   String _jsonObject(String s) {
     final a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a < 0 || b <= a) throw 'Vision planner did not return a JSON task plan.';
@@ -145,23 +153,48 @@ class _MultiAgentPageState extends State<MultiAgentPage> {
       if (mounted) setState(() => phase = 'Running ${agents.length} agents concurrently…');
       final results = await Future.wait(agents.map((a) async {
         try {
-          final out = await _chat(a.id, 'MISSION ID: ${DateTime.now().microsecondsSinceEpoch}\nYou are a specialist agent working for Vision. Work only on your assigned task. Do not claim to have executed tools, inspected machines, changed files, or verified external facts unless evidence is included in this conversation. Return: findings, deliverable, assumptions, risks, and anything still needed.\n\nASSIGNED TASK:\n${a.task}\n\nOVERALL OWNER GOAL:\n$goal');
+          final out = await _chat(a.worker, _workerPrompt(a, goal));
           a.report = out;
           a.status = 'reported';
-          return '${a.id.toUpperCase()} REPORT:\n$out';
+          if (mounted) setState(() {});
+          return '${a.id.toUpperCase()} REPORT (worker ${a.worker}):\n$out';
         } catch (e) {
           a.report = '$e';
           a.status = 'failed';
+          if (mounted) setState(() {});
           return '${a.id.toUpperCase()} FAILED: $e';
         }
       }));
+      // One bounded reassignment uses an available, previously idle specialist.
+      // It keeps the failed task intact and records which backup actually ran it.
+      final backups = available.where((id) => id != 'vision' && !selected.contains(id)).toList();
+      for (var i = 0; i < agents.length && backups.isNotEmpty; i++) {
+        final a = agents[i];
+        if (a.status != 'failed') continue;
+        final backup = backups.removeAt(0);
+        final originalWorker = a.worker;
+        a.worker = backup;
+        a.status = 'reassigning';
+        if (mounted) setState(() => phase = 'Reassigning ${a.id.toUpperCase()} task to ${backup.toUpperCase()}…');
+        try {
+          final out = await _chat(backup, _workerPrompt(a, goal));
+          a.report = 'Reassigned from $originalWorker to $backup.\n\n$out';
+          a.status = 'reported (reassigned)';
+          results[i] = '${a.id.toUpperCase()} REPORT (reassigned to $backup):\n${a.report}';
+        } catch (e) {
+          a.report = 'Original worker $originalWorker failed; reassigned worker $backup failed too: $e';
+          a.status = 'failed';
+          results[i] = '${a.id.toUpperCase()} FAILED after reassignment to $backup: $e';
+        }
+        if (mounted) setState(() {});
+      }
       if (mounted) setState(() => phase = 'Vision is checking agent reports…');
       final reviewPrompt = 'You are Vision, the mission supervisor. Review the reports below against the owner goal. Identify contradictions, unsupported claims, missing work, duplicated work and concrete next steps. Do not pretend you independently verified anything; distinguish agent claims from verified evidence. Give each agent a verdict (accepted / needs correction / failed), then produce a consolidated result and a short list of remaining blockers.\n\nOWNER GOAL:\n$goal\n\nAGENT REPORTS:\n${results.join('\n\n---\n\n')}';
       supervisorReport = await _chat('vision', reviewPrompt, seconds: 120);
       final record = {
         'goal': goal,
         'time': DateTime.now().millisecondsSinceEpoch,
-        'agents': [for (final a in agents) {'id': a.id, 'status': a.status, 'task': a.task, 'report': a.report}],
+        'agents': [for (final a in agents) {'id': a.id, 'worker': a.worker, 'status': a.status, 'task': a.task, 'report': a.report}],
         'review': supervisorReport,
       };
       history.insert(0, record);
@@ -202,7 +235,7 @@ class _MultiAgentPageState extends State<MultiAgentPage> {
               if (agents.isNotEmpty) ...[
                 const SizedBox(height: 18),
                 const Text('Live agent lanes', style: TextStyle(fontWeight: FontWeight.bold)),
-                for (final a in agents) Card(child: ListTile(leading: Icon(a.status == 'reported' ? Icons.task_alt : a.status == 'failed' ? Icons.error_outline : Icons.sync, color: a.status == 'failed' ? Colors.redAccent : null), title: Text(a.id.toUpperCase()), subtitle: Text('${a.status.toUpperCase()}\n${a.task}', maxLines: 5, overflow: TextOverflow.ellipsis), isThreeLine: true, trailing: a.status == 'working' ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null)),
+                for (final a in agents) Card(child: ListTile(leading: Icon(a.status.startsWith('reported') ? Icons.task_alt : a.status == 'failed' ? Icons.error_outline : Icons.sync, color: a.status == 'failed' ? Colors.redAccent : null), title: Text(a.id.toUpperCase()), subtitle: Text('${a.status.toUpperCase()} · worker ${a.worker.toUpperCase()}\n${a.task}', maxLines: 5, overflow: TextOverflow.ellipsis), isThreeLine: true, trailing: a.status == 'working' ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null)),
               ],
               if (supervisorReport.isNotEmpty) ...[
                 const SizedBox(height: 12),
