@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - '.github/workflows/logic-tests.yml'
+      - '.github/workflows/**'
       - 'lib/**'
       - 'lessons.json'
       - 'Tools/**'
