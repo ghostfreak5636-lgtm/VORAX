@@ -107,12 +107,12 @@ class _MultiAgentPageState extends State<MultiAgentPage> {
   }
 
   String _workerPrompt(MissionAgent a, String goal) =>
-      'MISSION ID: ${DateTime.now().microsecondsSinceEpoch}\\n'
-      'You are a specialist worker for Vision. Work only on your assigned task using the context supplied in this conversation. This integration does not give you file, shell, machine, or test-runner access. Do not claim that you inspected or modified files or ran tests unless the evidence is present in this conversation.\\n'
+      'MISSION ID: ${DateTime.now().microsecondsSinceEpoch}\n'
+      'You are a specialist worker for Vision. Work only on your assigned task using the context supplied in this conversation. This integration does not give you file, shell, machine, or test-runner access. Do not claim that you inspected or modified files or ran tests unless the evidence is present in this conversation.\n'
       'Return these eight headings and state "None" or "Not available in this text-only run" where applicable: '
       '1. Assigned task; 2. Files inspected; 3. Files modified; 4. Actions performed; '
-      '5. Tests executed; 6. Test results; 7. Errors encountered; 8. Remaining work.\\n\\n'
-      'ASSIGNED TASK:\\n${a.task}\\n\\nOVERALL OWNER GOAL:\\n$goal';
+      '5. Tests executed; 6. Test results; 7. Errors encountered; 8. Remaining work.\n\n'
+      'ASSIGNED TASK:\n${a.task}\n\nOVERALL OWNER GOAL:\n$goal';
   String _jsonObject(String s) {
     final a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a < 0 || b <= a) throw 'Vision planner did not return a JSON task plan.';
