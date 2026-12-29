@@ -25,6 +25,6 @@ Flutter chat app + the OMNILINK gateway (Kotlin) in one APK, built by GitHub Act
 Gemma needs a free Hugging Face token (paste it on the On-device models screen). Own `.litertlm` files placed in the app's models folder are listed automatically.
 
 ## Security notes
-- The formerly tracked Android signing identity was exposed while this repository was public. Treat it as compromised. Current tracked signing files are being removed, but Git history and previously signed APKs remain. Follow the signing migration guide before publishing another signed APK.
+- The formerly tracked Android signing identity was exposed while this repository was public. Treat it as compromised. Current tracked signing files have been removed from this development branch, but Git history and previously signed APKs remain. Follow the signing migration guide before publishing another signed APK.
 - The gateway only listens on 127.0.0.1 and needs a key.
-- Nothing here could be compiled in the build sandbox. If a build fails, open the failed step's log and send it over.
+- GitHub Actions runs the helper protocol, app logic, lessons, and Flutter analysis checks. Signed release builds remain gated by the migration described above.
