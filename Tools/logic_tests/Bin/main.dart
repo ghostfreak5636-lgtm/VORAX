@@ -178,6 +178,8 @@ Future<void> main() async {
     invalidLimit = true;
   }
   t('invalid retry limit is rejected', invalidLimit);
+  t('cloud transient failures cool down briefly', transientProviderCooldown(onDevice: false) == const Duration(seconds: 30));
+  t('on-device transient failures get a longer cooldown', transientProviderCooldown(onDevice: true) == const Duration(seconds: 60));
 
   print('--- Metrics and health');
   Map<String, dynamic> ev(String g, int p, int w, int f) => {'t': '2026-12-19T10:00:00', 'k': 'selftest', 'g': g, 'pass': p, 'warn': w, 'fail': f};
