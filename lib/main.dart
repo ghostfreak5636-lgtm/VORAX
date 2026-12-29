@@ -1576,7 +1576,31 @@ class _ChatPageState extends State<ChatPage> {
       reply.cut = false;
       try {
         client = http.Client();
-        final base = p.url.replaceAll(RegExp(r'/+
+        final base = p.url.replaceAll(RegExp(r'/+$'), '');
+        final onDev = p.isOnDevice;
+        final requestUri = Uri.parse('$base/chat/completions');
+        final requestBody = jsonEncode({
+          'model': p.model,
+          'stream': true,
+          'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
+          'messages': [
+            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + Connections.note() + playNote + memoryNote},
+            ..._buildMessages(p, hist, um),
+          ],
+        });
+        final requestTimeout = Duration(seconds: (onDev ? 240 : (p.isSmart ? 180 : 90)) + bigSecs);
+        final activeClient = client!;
+        final res = await retryBounded<http.StreamedResponse>(
+          action: () async {
+            final req = http.Request('POST', requestUri);
+            req.headers.addAll({'Content-Type': 'application/json', 'Authorization': 'Bearer \${p.key}'});
+            req.body = requestBody;
+            return activeClient.send(req).timeout(requestTimeout);
+          },
+          shouldRetry: (error) => error is TimeoutException || error is io.SocketException || error is http.ClientException,
+          maxAttempts: 2,
+          delay: const Duration(milliseconds: 500),
+        );
         if (res.statusCode != 200) {
           final body = await res.stream.bytesToString();
           final v = _classify(res.statusCode, body, p);
