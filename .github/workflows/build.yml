@@ -13,6 +13,9 @@ on:
         type: boolean
 permissions:
   contents: read
+concurrency:
+  group: vision-build-${{ github.ref }}
+  cancel-in-progress: true
 env:
   # SAFE_MODE=1 builds the app WITHOUT the on-device AI engine and offline speech (chat, routing, backup all still work).
   # It is the test for "does the app open at all". Set to 0 to put the engines back.
