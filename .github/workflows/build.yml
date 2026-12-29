@@ -4,8 +4,14 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a signed APK to GitHub Releases after approving the signing migration.
+        required: true
+        default: false
+        type: boolean
 permissions:
-  contents: write
+  contents: read
 env:
   # SAFE_MODE=1 builds the app WITHOUT the on-device AI engine and offline speech (chat, routing, backup all still work).
   # It is the test for "does the app open at all". Set to 0 to put the engines back.
@@ -14,6 +20,8 @@ env:
   TESTING: "0"
 jobs:
   build:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -184,6 +192,7 @@ jobs:
           sed -i '/vosk-android/d; /net.java.dev.jna/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
           flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
       - name: Fallback 2 (chat and downloads work, on-device engine and speech switched off)
+        id: fb2
         if: steps.real.outcome == 'failure' && steps.fb1.outcome == 'failure' && env.TESTING != '1'
         working-directory: build_app
         run: |
@@ -193,27 +202,59 @@ jobs:
           cp ../native/stub/Stt.kt $A/Stt.kt
           sed -i '/litertlm-android/d; /vosk-android/d; /net.java.dev.jna/d' android/app/build.gradle.kts android/app/build.gradle 2>/dev/null || true
           flutter build apk --release --no-shrink --target-platform android-arm64 --build-number=${{ github.run_number }}
-      - name: Sign with the fixed key
+      - name: Stage unsigned APK
+        if: steps.real.outcome == 'success' || steps.fb1.outcome == 'success' || steps.fb2.outcome == 'success'
+        run: cp build_app/build/app/outputs/flutter-apk/app-release.apk unsigned.apk
+      - name: Upload unsigned APK
+        if: steps.real.outcome == 'success' || steps.fb1.outcome == 'success' || steps.fb2.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vision-apk-unsigned
+          path: unsigned.apk
+          retention-days: 7
+
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main' }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vision-apk-unsigned
+          path: unsigned
+      - uses: android-actions/setup-android@v3
+      - name: Install Android signing tools
+        run: sdkmanager "build-tools;35.0.0"
+      - name: Sign using approved repository secrets
+        env:
+          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
         run: |
-          set -e
-          test -f signing/key.properties || { echo "Run the 'Create signing key' workflow first"; exit 1; }
-          PASS=$(grep '^storePassword=' signing/key.properties | cut -d= -f2)
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          cp build_app/build/app/outputs/flutter-apk/app-release.apk unsigned.apk
-          "$BT/apksigner" sign --ks signing/vorax.jks --ks-pass "pass:$PASS" --key-pass "pass:$PASS" --out vorax-signed.apk unsigned.apk
-          "$BT/apksigner" verify --print-certs vorax-signed.apk | grep -i "SHA-256"
-      - name: Publish the APK as a GitHub Release (does not use the artifact quota)
+          set -euo pipefail
+          for name in ANDROID_SIGNING_KEYSTORE_B64 ANDROID_SIGNING_STORE_PASSWORD ANDROID_SIGNING_KEY_PASSWORD ANDROID_SIGNING_KEY_ALIAS; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured; refusing to sign or publish."
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/vorax-signing.jks"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass "pass:$ANDROID_SIGNING_STORE_PASSWORD" --key-pass "pass:$ANDROID_SIGNING_KEY_PASSWORD" --out Vision-signed.apk unsigned/unsigned.apk
+          "$BT/apksigner" verify --print-certs Vision-signed.apk | grep -i "SHA-256"
+      - name: Publish APK release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          cp vorax-signed.apk Vision-$TAG.apk
-          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }}" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}"
-          # keep only the 3 newest releases so the repository stays small
-          gh release list --limit 100 --json tagName --jq '.[4:][].tagName' | while read T; do gh release delete "$T" --cleanup-tag -y || true; done
-      - uses: actions/upload-artifact@v4
-        continue-on-error: true
+          cp Vision-signed.apk "Vision-$TAG.apk"
+          gh release create "$TAG" "Vision-$TAG.apk" --title "Vision build ${{ github.run_number }}" --notes "Signed APK. Download it from Assets below." --target "${{ github.sha }}" --repo "${{ github.repository }}"
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: vision-apk
-          path: vorax-signed.apk
-          retention-days: 1
+          name: vision-apk-signed
+          path: Vision-signed.apk
+          retention-days: 7
