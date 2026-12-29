@@ -1,28 +1,33 @@
-name: Logic tests (Guard, Repo Doctor, tool parser)
-# Runs the REAL Dart code of the truth guard, Repo Doctor's log reading and the chat tool parser on every change.
-# No Flutter needed, takes about a minute. Run it by hand from the Actions tab at any time.
+name: Logic and Windows Helper tests
 on:
   workflow_dispatch:
   push:
     paths:
+      - '.github/workflows/logic-tests.yml'
       - 'lib/**'
       - 'lessons.json'
-      - 'tools/**'
+      - 'Tools/**'
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
-      - name: Extract the logic from the app source
-        run: python3 tools/logic_tests/extract.py
-      - name: Run the tests
-        working-directory: tools/logic_tests
+      - name: Check Python sources
+        run: python3 -m py_compile Tools/windows_helper.py Tools/windows_helper_protocol_tests.py
+      - name: Run Windows Helper protocol tests
+        run: python3 Tools/windows_helper_protocol_tests.py --helper Tools/windows_helper.py
+      - name: Extract app logic
+        run: python3 Tools/logic_tests/extract.py
+      - name: Run Dart logic tests
+        working-directory: Tools/logic_tests
         run: |
           dart pub get
-          dart run bin/main.dart | tee result.txt
+          dart run bin/main.dart
       - name: Lessons engine tests
-        run: python3 -m unittest discover -s tools -p "test_*.py"
-      - name: Does the code repeat a mistake Auto-fix already learned from?
-        run: python3 tools/lessons.py check
+        run: python3 -m unittest discover -s Tools -p "test_*.py"
+      - name: Validate learned lessons
+        run: python3 Tools/lessons.py check
