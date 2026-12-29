@@ -1,0 +1,5 @@
+# Android signing credentials must stay out of Git.
+signing/
+*.jks
+*.keystore
+key.properties
