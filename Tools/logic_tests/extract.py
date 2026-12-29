@@ -8,6 +8,7 @@ os.makedirs(out, exist_ok=True)
 def rd(n): return open(os.path.join(lib, n), encoding="utf-8").read()
 def wr(n, t): open(os.path.join(out, n), "w", encoding="utf-8").write(t)
 wr("grounding.dart", rd("grounding.dart"))
+wr("provider_retry.dart", rd("provider_retry.dart"))
 for name in ("safety.dart", "lessons.dart", "learning.dart", "metrics.dart"):
     wr(name, rd(name))
 rd_ = rd("repo_doctor.dart")
