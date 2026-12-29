@@ -229,7 +229,7 @@ jobs:
         with:
           name: vision-apk-unsigned
           path: unsigned
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - name: Install Android signing tools
         run: sdkmanager "build-tools;35.0.0"
       - name: Sign with the existing identity
