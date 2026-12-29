@@ -252,8 +252,8 @@ jobs:
           chmod 600 "$RUNNER_TEMP/vorax-signing.jks"
           BT="$ANDROID_HOME/build-tools/35.0.0"
           "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass env:ANDROID_SIGNING_STORE_PASSWORD --key-pass env:ANDROID_SIGNING_KEY_PASSWORD --out Vision-signed.apk unsigned/unsigned.apk
-          expected_fp="$JAVA_HOME/bin/keytool" -list -v -keystore "$RUNNER_TEMP/vorax-signing.jks" -alias "$ANDROID_SIGNING_KEY_ALIAS" -storepass:env ANDROID_SIGNING_STORE_PASSWORD -keypass:env ANDROID_SIGNING_KEY_PASSWORD | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
-          actual_fp="$BT/apksigner" verify --print-certs Vision-signed.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]'
+          expected_fp="$("$JAVA_HOME/bin/keytool" -list -v -keystore "$RUNNER_TEMP/vorax-signing.jks" -alias "$ANDROID_SIGNING_KEY_ALIAS" -storepass:env ANDROID_SIGNING_STORE_PASSWORD -keypass:env ANDROID_SIGNING_KEY_PASSWORD | sed -n 's/^[[:space:]]*SHA256: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+          actual_fp="$("$BT/apksigner" verify --print-certs Vision-signed.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
           if [ -z "$expected_fp" ] || [ -z "$actual_fp" ] || [ "$expected_fp" != "$actual_fp" ]; then
             echo "::error::Signed APK certificate does not match the configured existing keystore."
             exit 1
