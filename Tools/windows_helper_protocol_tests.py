@@ -47,6 +47,9 @@ class HelperProtocolTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("vision_helper_under_test", helper_copy)
         cls.helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.helper)
+        # Importing the helper does not call main(), so keep authentication
+        # enabled with a disposable in-memory key instead of creating a key file.
+        cls.helper.KEY = "test-only-vision-helper-key-12345"
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), cls.helper.Handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -94,6 +97,20 @@ class HelperProtocolTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertIn("error", data)
 
+    def test_legacy_and_versioned_routes_require_authentication(self):
+        status, _, raw = request(self.base, "/pending", None)
+        self.assertEqual(status, 401)
+        self.assertIn(b"error", raw)
+        status, _, raw = request(self.base, "/v1/pending", None)
+        self.assertEqual(status, 401)
+        self.assertIn(b"error", raw)
+        status, _, raw = request(
+            self.base, "/v1/request", None, method="POST",
+            body={"agent": "protocol-test", "action": {"type": "screenshot"}},
+        )
+        self.assertEqual(status, 401)
+        self.assertIn(b"error", raw)
+
     def test_unsupported_version_is_explicit(self):
         status, _, data = self.get_json("/v2/ping")
         self.assertEqual(status, 426)
@@ -116,6 +133,70 @@ class HelperProtocolTests(unittest.TestCase):
         status, _, raw = request(self.base, "/result/" + rid, self.helper.KEY)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(raw.decode("utf-8"))["status"], "denied")
+
+    def test_pending_request_is_listed_for_owner_approval(self):
+        status, _, raw = request(
+            self.base, "/request", self.helper.KEY, method="POST",
+            body={"agent": "protocol-test", "action": {"type": "screenshot"}},
+        )
+        self.assertEqual(status, 200)
+        rid = json.loads(raw.decode("utf-8"))["id"]
+        status, _, data = self.get_json("/pending")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(item.get("id") == rid for item in data.get("pending", [])))
+        status, _, raw = request(self.base, "/deny/" + rid, self.helper.KEY, method="POST")
+        self.assertEqual(status, 200)
+
+    def test_approved_request_returns_action_result(self):
+        original = self.helper.do_action
+        self.helper.do_action = lambda action: {"ok": True, "test_action": action["type"]}
+        rid = None
+        try:
+            status, _, raw = request(
+                self.base, "/request", self.helper.KEY, method="POST",
+                body={"agent": "protocol-test", "action": {"type": "screenshot"}},
+            )
+            self.assertEqual(status, 200)
+            rid = json.loads(raw.decode("utf-8"))["id"]
+            status, _, raw = request(self.base, "/approve/" + rid, self.helper.KEY, method="POST")
+            self.assertEqual(status, 200)
+            deadline = time.time() + 2
+            result = None
+            while time.time() < deadline:
+                status, _, raw = request(self.base, "/result/" + rid, self.helper.KEY)
+                self.assertEqual(status, 200)
+                result = json.loads(raw.decode("utf-8"))
+                if result.get("status") in ("done", "error"):
+                    break
+                time.sleep(0.01)
+            self.assertEqual(result.get("status"), "done")
+            self.assertEqual(result.get("result"), {"ok": True, "test_action": "screenshot"})
+        finally:
+            self.helper.do_action = original
+            if rid:
+                self.helper.REQUESTS.pop(rid, None)
+
+    def test_expired_request_cannot_be_approved(self):
+        old_expiry = self.helper.EXPIRE_SECONDS
+        rid = None
+        try:
+            self.helper.EXPIRE_SECONDS = 0.01
+            status, _, raw = request(
+                self.base, "/request", self.helper.KEY, method="POST",
+                body={"agent": "protocol-test", "action": {"type": "screenshot"}},
+            )
+            self.assertEqual(status, 200)
+            rid = json.loads(raw.decode("utf-8"))["id"]
+            time.sleep(0.03)
+            status, _, raw = request(self.base, "/result/" + rid, self.helper.KEY)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(raw.decode("utf-8"))["status"], "expired")
+            status, _, raw = request(self.base, "/approve/" + rid, self.helper.KEY, method="POST")
+            self.assertEqual(status, 404)
+        finally:
+            self.helper.EXPIRE_SECONDS = old_expiry
+            if rid:
+                self.helper.REQUESTS.pop(rid, None)
 
     def test_versioned_session_request_is_denied_without_execution(self):
         status, _, raw = request(self.base, "/v1/sessions", self.helper.KEY, method="POST", body={"agent": "protocol-test"})
