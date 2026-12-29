@@ -40,27 +40,10 @@ Required helper extension for the next stage:
 This environment did not have Flutter or Dart available, so Android compilation and live provider execution were not performed. ZIP integrity and source-level integration checks should be run before installation.
 
 
-## Windows helper integration supplied after the first package
+## Windows Helper protocol status
 
-The owner supplied the current `windows_helper.py` source. This package now includes `tools/patch_windows_helper.py`, an anchor-checked patcher intended to run beside that original file on Windows. It creates `windows_helper.py.bak` and adds:
+The corrected, canonical helper is tracked at `Tools/windows_helper.py`. It preserves protocol 1 legacy routes and exposes authenticated `/v1/` aliases, keeps pending requests scoped to their session, and serializes physical desktop actions. `Tools/windows_helper_protocol_tests.py` exercises authentication, ping, pending requests, approval/denial, result retrieval, expiration, and serialization. GitHub Actions runs these tests.
 
-- `GET /capabilities` (authenticated)
-- `POST /sessions` to create a session bound to an agent identity
-- `POST /sessions/{session_id}/request` to enqueue an action in that session
-- `POST /sessions/{session_id}/approve/{request_id}` and `/deny/{request_id}`
-- `GET /sessions/{session_id}/result/{request_id}`
-- `DELETE /sessions/{session_id}` to close a session and deny its pending requests
+`Tools/patch_windows_helper.py` is now a fail-closed compatibility stub. It will not insert routes into an older helper. Use the tracked canonical file and run the protocol harness; do not apply the obsolete text-insertion patch.
 
-Every action still passes the existing validation and `helper_policy.json` checks and remains owner-approved. Session IDs and cursor IDs are logical identifiers. They isolate agent ownership and request queues, but **do not create separate Windows desktops or independent physical mouse pointers**. All physical mouse/keyboard actions still target the one interactive Windows desktop and can contend for focus. The helper advertises this honestly; the app no longer labels logical cursor IDs as real independent cursors.
-
-True simultaneous isolated desktops require an actual VM/RDP session host (for example, separately provisioned Windows VMs or user sessions with independent interactive desktops), plus a broker that routes each agent session to its own host. This helper does not silently create or log into Windows accounts, install virtualization software, or bypass owner approvals.
-
-### Apply on the laptop
-
-1. Copy `tools/patch_windows_helper.py` beside the existing `windows_helper.py`.
-2. Run `python patch_windows_helper.py`.
-3. Confirm it reports success and creates `windows_helper.py.bak`.
-4. Restart the helper and test authenticated `GET /capabilities` from the phone.
-5. Keep `helper_key.txt` private. Do not paste it into chat or commit it to source control.
-
-The helper patch adds the protocol; the current Flutter mission runner still executes specialist LLM tasks in parallel and does not yet run an autonomous computer-use loop. Actual tool orchestration, screenshot interpretation, and per-agent desktop routing are a subsequent integration stage.
+The Flutter command centre still assigns parallel text tasks to OMNILINK agents and reviews their reports. It does not yet create Git worktrees, execute code workers, detect file conflicts, or automatically reassign failed work. Session identifiers in the helper isolate request ownership, but do not create independent Windows desktops or cursors. Those features require a separate, reviewed workspace-worker implementation and are not claimed as complete.
