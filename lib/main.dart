@@ -1665,6 +1665,9 @@ class _ChatPageState extends State<ChatPage> {
           break;
         }
         final em = e.toString();
+        if (e is TimeoutException || e is io.SocketException || e is http.ClientException) {
+          p.cooldownUntil = DateTime.now().add(transientProviderCooldown(onDevice: p.isOnDevice));
+        }
         failed(
             p,
             p.isOnDevice && (em.contains('Connection') || em.contains('SocketException'))
