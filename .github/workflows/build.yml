@@ -6,8 +6,13 @@ on:
       - fix/windows-helper-protocol
   workflow_dispatch:
     inputs:
+      build_signed_personal_apk:
+        description: Sign the APK with the existing identity and upload it as a private-to-repository Actions artifact (no public release).
+        required: true
+        default: false
+        type: boolean
       publish_release:
-        description: Publish a signed APK to GitHub Releases after approving the signing migration.
+        description: Publish a signed APK to GitHub Releases from main.
         required: true
         default: false
         type: boolean
@@ -215,6 +220,46 @@ jobs:
         with:
           name: vision-apk-unsigned
           path: unsigned.apk
+          retention-days: 7
+
+  personal_signed_artifact:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_personal_apk && github.ref == 'refs/heads/fix/windows-helper-protocol' }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vision-apk-unsigned
+          path: unsigned
+      - uses: android-actions/setup-android@v3
+      - name: Install Android signing tools
+        run: sdkmanager "build-tools;35.0.0"
+      - name: Sign with the existing identity
+        env:
+          ANDROID_SIGNING_KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_B64 }}
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_SIGNING_KEYSTORE_B64 ANDROID_SIGNING_STORE_PASSWORD ANDROID_SIGNING_KEY_PASSWORD ANDROID_SIGNING_KEY_ALIAS; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured; refusing to sign."
+              exit 1
+            fi
+          done
+          trap 'rm -f "$RUNNER_TEMP/vorax-signing.jks"' EXIT
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/vorax-signing.jks"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/vorax-signing.jks" --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" --ks-pass "pass:$ANDROID_SIGNING_STORE_PASSWORD" --key-pass "pass:$ANDROID_SIGNING_KEY_PASSWORD" --out Vision-signed.apk unsigned/unsigned.apk
+          "$BT/apksigner" verify --print-certs Vision-signed.apk | grep -i "SHA-256"
+      - name: Upload signed personal APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vision-apk-signed-existing-key
+          path: Vision-signed.apk
           retention-days: 7
 
   release:
