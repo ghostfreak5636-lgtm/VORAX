@@ -26,7 +26,7 @@ jobs:
         working-directory: Tools/logic_tests
         run: |
           dart pub get
-          dart run bin/main.dart
+          dart run Bin/main.dart
       - name: Lessons engine tests
         run: python3 -m unittest discover -s Tools -p "test_*.py"
       - name: Validate learned lessons
