@@ -7,6 +7,7 @@ import '../lib/safety.dart';
 import '../lib/lessons.dart';
 import '../lib/learning.dart';
 import '../lib/metrics.dart';
+import '../lib/provider_retry.dart';
 
 int pass = 0, fail = 0;
 void t(String name, bool ok, [String note = '']) {
@@ -125,6 +126,57 @@ Future<void> main() async {
   t('confirmed notes are shown, with source and date', pb.contains('no longer available') && pb.contains('ai.google.dev') && RegExp(r'\d{4}-\d\d-\d\d').hasMatch(pb), pb);
   await Notes.delete(all0.first.id);
   t('deleted note is gone', (await Notes.all()).isEmpty);
+
+  print('--- Bounded provider retries');
+  var retryCalls = 0;
+  final retryValue = await retryBounded<String>(
+    action: () async {
+      retryCalls++;
+      if (retryCalls == 1) throw TimeoutException('first attempt timed out');
+      return 'ok';
+    },
+    shouldRetry: (e) => e is TimeoutException,
+    maxAttempts: 2,
+    delay: Duration.zero,
+  );
+  t('transient timeout retries once and succeeds', retryValue == 'ok' && retryCalls == 2, 'calls: $retryCalls');
+  retryCalls = 0;
+  var exhausted = false;
+  try {
+    await retryBounded<void>(
+      action: () async { retryCalls++; throw TimeoutException('still down'); },
+      shouldRetry: (e) => e is TimeoutException,
+      maxAttempts: 2,
+      delay: Duration.zero,
+    );
+  } on TimeoutException {
+    exhausted = true;
+  }
+  t('retry attempts stop at the configured bound', exhausted && retryCalls == 2, 'calls: $retryCalls');
+  retryCalls = 0;
+  var immediate = false;
+  try {
+    await retryBounded<void>(
+      action: () async { retryCalls++; throw StateError('bad input'); },
+      shouldRetry: (e) => e is TimeoutException,
+      maxAttempts: 3,
+      delay: Duration.zero,
+    );
+  } on StateError {
+    immediate = true;
+  }
+  t('non-transient errors do not retry', immediate && retryCalls == 1, 'calls: $retryCalls');
+  var invalidLimit = false;
+  try {
+    await retryBounded<void>(
+      action: () async {},
+      shouldRetry: (_) => true,
+      maxAttempts: 0,
+    );
+  } on ArgumentError {
+    invalidLimit = true;
+  }
+  t('invalid retry limit is rejected', invalidLimit);
 
   print('--- Metrics and health');
   Map<String, dynamic> ev(String g, int p, int w, int f) => {'t': '2026-12-19T10:00:00', 'k': 'selftest', 'g': g, 'pass': p, 'warn': w, 'fail': f};
