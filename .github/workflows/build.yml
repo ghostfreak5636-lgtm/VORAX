@@ -7,7 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       build_signed_personal_apk:
-        description: Sign the APK with the existing identity and upload it as a private-to-repository Actions artifact (no public release).
+        description: Sign the APK with the existing identity and upload it as an Actions artifact.
+        required: true
+        default: false
+        type: boolean
+      publish_signed_release:
+        description: On main only, publish the signed APK as a GitHub Release for Vision's updater.
         required: true
         default: false
         type: boolean
@@ -219,7 +224,7 @@ jobs:
           retention-days: 7
 
   personal_signed_artifact:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_signed_personal_apk && github.ref == 'refs/heads/fix/windows-helper-protocol' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_signed_personal_apk || inputs.publish_signed_release) && (github.ref == 'refs/heads/fix/windows-helper-protocol' || (inputs.publish_signed_release && github.ref == 'refs/heads/main')) }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -265,3 +270,26 @@ jobs:
           name: vision-apk-signed-existing-key
           path: Vision-signed.apk
           retention-days: 7
+
+  publish_signed_release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_signed_release && github.ref == 'refs/heads/main' }}
+    needs: personal_signed_artifact
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vision-apk-signed-existing-key
+          path: signed
+      - name: Publish signed APK for the Vision updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="build-${{ github.run_number }}"
+          cp signed/Vision-signed.apk "Vision-$tag.apk"
+          gh release create "$tag" "Vision-$tag.apk" \
+            --title "Vision build ${{ github.run_number }}" \
+            --notes "Signed APK using Vision's existing Android signing identity." \
+            --target "${{ github.sha }}"
