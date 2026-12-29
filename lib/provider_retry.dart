@@ -27,3 +27,7 @@ Future<T> retryBounded<T>({
 
   throw StateError('retryBounded exhausted without a result');
 }
+
+/// Keeps a failing provider out of the next request briefly after transient network trouble.
+Duration transientProviderCooldown({required bool onDevice}) =>
+    Duration(seconds: onDevice ? 60 : 30);
