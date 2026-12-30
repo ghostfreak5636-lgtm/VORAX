@@ -12,6 +12,7 @@ import 'sandbox.dart';
 import 'vision_data_page.dart';
 import 'vision_helper_tab.dart';
 import 'vision_multimodal_tab.dart';
+import 'vision_sandbox_tab.dart';
 import 'vision_ui.dart';
 
 // The Vision Centre: missions, measured models, memory, jobs, audit, profile and the laptop.
@@ -23,7 +24,7 @@ class VisionCenterPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 8,
+      length: 9,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Vision Centre'),
@@ -36,6 +37,7 @@ class VisionCenterPage extends StatelessWidget {
             Tab(text: 'Profile'),
             Tab(text: 'Laptop'),
             Tab(text: 'Voice & images'),
+            Tab(text: 'Sandbox'),
           ]),
         ),
         body: const TabBarView(children: [
@@ -47,6 +49,7 @@ class VisionCenterPage extends StatelessWidget {
           ProfileTab(),
           LaptopTab(),
           MultimodalTab(),
+          SandboxTab(),
         ]),
       ),
     );

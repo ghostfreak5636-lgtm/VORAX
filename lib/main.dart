@@ -12,6 +12,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'audit.dart';
 import 'context_builder.dart';
+import 'memory_distiller.dart';
 import 'memory_engine.dart';
 import 'voice.dart';
 import 'policy.dart';
@@ -1003,6 +1004,44 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  // Best effort: turn a real exchange into draft memories for the owner to approve.
+  // Never blocks the chat, never approves anything by itself, never runs on the on-device model.
+  Future<void> _distillMemory(String userText, String replyText) async {
+    if (!memoryOn) return;
+    if (!MemoryDistiller.worthDistilling(userText)) return;
+    final p = prov;
+    if (p.key.isEmpty || p.isOnDevice || p.isSmart || p.control == 'local') return;
+    try {
+      final engine = MemoryEngine();
+      await engine.load();
+      final known = engine.active.map((m) => m.text).toList();
+      final base = p.url.replaceAll(RegExp(r'/+$'), '');
+      final res = await http.post(
+        Uri.parse('$base/chat/completions'),
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${p.key}'},
+        body: jsonEncode({
+          'model': p.model,
+          'stream': false,
+          'messages': [
+            {'role': 'system', 'content': MemoryDistiller.prompt(known)},
+            {'role': 'user', 'content': MemoryDistiller.exchange(userText, replyText)},
+          ],
+        }),
+      ).timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) return;
+      final content = jsonDecode(utf8.decode(res.bodyBytes))['choices'][0]['message']['content'];
+      if (content is! String) return;
+      final added = await MemoryDistiller.save(engine, MemoryDistiller.parse(content));
+      if (added > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$added new ${added == 1 ? 'memory' : 'memories'} waiting for your approval')),
+        );
+      }
+    } catch (_) {
+      // a memory pass that fails must never interrupt the conversation
+    }
+  }
+
   // "remember that I ..." is an instruction, so it is saved straight away and confirmed.
   // Anything else is left to the normal memory pass, which needs the owner's approval.
   Future<void> _captureRemember(String userText) async {
@@ -1765,6 +1804,7 @@ class _ChatPageState extends State<ChatPage> {
     if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
       _updateMemory(t, reply.text);
       _captureRemember(t);
+      _distillMemory(t, reply.text);
     }
   }
 

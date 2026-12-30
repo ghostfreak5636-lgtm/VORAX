@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'audit.dart';
 import 'context_builder.dart';
+import 'memory_distiller.dart';
 import 'memory_engine.dart';
 import 'personalization.dart';
 import 'schedule_engine.dart';
@@ -125,6 +126,11 @@ class _MemoryTabState extends State<MemoryTab> with AutomaticKeepAliveClientMixi
     final all = engine.active;
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
       visionSection(context, 'What Vision remembers', note: engine.stats(), trailing: IconButton(icon: const Icon(Icons.refresh), onPressed: _load), children: [
+        if (MemoryDistiller.waiting(engine) > 0)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: visionChip(context, '${MemoryDistiller.waiting(engine)} waiting for approval', icon: Icons.pending_actions, color: Theme.of(context).colorScheme.tertiary),
+          ),
         TextField(
           controller: searchCtl,
           decoration: const InputDecoration(border: OutlineInputBorder(), prefixIcon: Icon(Icons.search), hintText: 'Ask for something you told Vision before'),

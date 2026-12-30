@@ -9,6 +9,8 @@ import 'helper_test.dart' as helper;
 import 'personalization_test.dart' as personal;
 import 'multimodal_test.dart' as multimodal;
 import 'context_test.dart' as context;
+import 'sandbox_runner_test.dart' as sandboxRunner;
+import 'distill_test.dart' as distill;
 
 // Runs the engine suites. Kept apart from Bin/main.dart so the original 97 logic checks
 // keep their own output, and CI can run both.
@@ -24,5 +26,7 @@ Future<void> main() async {
   await personal.run(h);
   await multimodal.run(h);
   await context.run(h);
+  await sandboxRunner.run(h);
+  await distill.run(h);
   h.report();
 }

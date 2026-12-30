@@ -100,3 +100,42 @@ Future<void> showVisionText(BuildContext context, String title, String body) {
     ),
   );
 }
+
+Future<String?> showVisionPrompt(BuildContext context, String title, String initial) async {
+  final ctl = TextEditingController(text: initial);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: TextField(controller: ctl, autofocus: true, decoration: const InputDecoration(labelText: 'Name')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('OK')),
+      ],
+    ),
+  );
+  final text = ctl.text;
+  ctl.dispose();
+  return ok == true ? text : null;
+}
+
+Future<String?> showVisionTextInput(BuildContext context, String title, String initial) async {
+  final ctl = TextEditingController(text: initial);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: TextField(controller: ctl, minLines: 8, maxLines: 20, autofocus: true, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+      ],
+    ),
+  );
+  final text = ctl.text;
+  ctl.dispose();
+  return ok == true ? text : null;
+}
