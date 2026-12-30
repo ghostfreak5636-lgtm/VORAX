@@ -8,6 +8,55 @@ import '../lib/helper_client.dart';
 // tracked source. The Dart client talks to it over real HTTP, so capability discovery, sessions,
 // approval, results, expiry and refusal are all exercised end to end.
 Future<void> run(Harness h) async {
+  // An older helper has no /capabilities. The app must still connect and say what is missing,
+  // because the laptop file is not something the owner can see from the phone.
+  h.group('Windows helper client: a helper older than the app');
+  final legacy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  legacy.listen((req) async {
+    final res = req.response;
+    if (req.uri.path == '/ping') {
+      res.statusCode = 200;
+      res.write(jsonEncode({'ok': true, 'name': 'vision-helper', 'protocol': 1}));
+    } else {
+      res.statusCode = 404;
+      res.write(jsonEncode({'error': 'not found'}));
+    }
+    await res.close();
+  });
+  final oldClient = HelperClient(Uri.parse('http://127.0.0.1:${legacy.port}'), 'k' * 24);
+  try {
+    final caps = await oldClient.capabilitiesOrLegacy();
+    h.t('an older helper still connects', caps.ok, caps.summary);
+    h.t('it is treated as protocol 1', caps.protocol == 1, '${caps.protocol}');
+    h.t('the app knows sessions are unavailable', !caps.supportsSessions);
+    h.t('the app says the helper is old', caps.limitations.join(' ').contains('older than the app'), caps.limitations.join(' '));
+  } on HelperException catch (e) {
+    h.t('an older helper still connects', false, e.toString());
+  }
+  oldClient.dispose();
+  await legacy.close(force: true);
+
+  final stranger = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  stranger.listen((req) async {
+    req.response
+      ..statusCode = 404
+      ..write(jsonEncode({'error': 'not found'}));
+    await req.response.close();
+  });
+  final notHelper = HelperClient(Uri.parse('http://127.0.0.1:${stranger.port}'), 'k' * 24);
+  var said = '';
+  try {
+    await notHelper.capabilitiesOrLegacy();
+  } on HelperException catch (e) {
+    said = e.toString();
+  }
+  h.t('a server that is not the helper is refused', said.isNotEmpty, said);
+  h.t('the refusal names the path and the status', said.contains('/capabilities') && said.contains('HTTP 404'), said);
+  h.t('the refusal says /ping did not answer either', said.contains('/ping did not answer'), said);
+  h.t('the refusal never echoes the key', !said.contains('kkkk'));
+  notHelper.dispose();
+  await stranger.close(force: true);
+
   h.group('Windows helper client: sessions, approval, results');
 
   final helperSource = File('../windows_helper.py');

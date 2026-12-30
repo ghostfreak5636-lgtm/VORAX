@@ -146,14 +146,45 @@ class HelperClient {
       if (decoded is Map) j = Map<String, dynamic>.from(decoded);
     } catch (_) {}
     if (r.statusCode >= 400) {
-      final msg = (j['error'] ?? 'HTTP ${r.statusCode}').toString();
-      throw HelperException(msg, r.statusCode);
+      final msg = (j['error'] ?? 'no reason given').toString();
+      throw HelperException('$path answered HTTP ${r.statusCode}: $msg', r.statusCode);
     }
     return j;
   }
 
   Future<HelperCapabilities> capabilities() async =>
       HelperCapabilities.fromJson(await _send('GET', '/capabilities'));
+
+  // A helper written before /capabilities existed answers 404 there. Refusing to connect would
+  // punish the owner for an old file on the laptop, so ask /ping what it is and carry on with
+  // the features we can prove it has: none of the optional ones.
+  Future<HelperCapabilities> capabilitiesOrLegacy() async {
+    try {
+      return await capabilities();
+    } on HelperException catch (e) {
+      if (e.status != 404 && e.status != 400) rethrow;
+      String? name;
+      try {
+        final j = await _send('GET', '/ping');
+        if (j['ok'] == true) name = (j['name'] ?? 'vision-helper').toString();
+      } on HelperException {
+        name = null;
+      }
+      if (name == null) {
+        throw HelperException(
+          '${e.message}. /ping did not answer as Vision Helper either, so nothing on this address is the helper.',
+          e.status,
+        );
+      }
+      return HelperCapabilities(
+        ok: true,
+        protocol: 1,
+        features: const <String>{},
+        limitations: const ['This helper is older than the app, so sessions and file operations are unavailable. Replace windows_helper.py on the laptop with the current one.'],
+        platform: name,
+      );
+    }
+  }
 
   Future<String> ping() async {
     final j = await _send('GET', '/ping');

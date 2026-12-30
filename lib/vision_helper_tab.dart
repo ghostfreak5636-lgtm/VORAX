@@ -56,8 +56,15 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
     client?.dispose();
     client = HelperClient(base, key);
     try {
-      final c = await client!.capabilities();
-      final s = await client!.sessions();
+      final c = await client!.capabilitiesOrLegacy();
+      var s = <HelperSession>[];
+      if (c.supportsSessions) {
+        try {
+          s = await client!.sessions();
+        } on HelperException {
+          s = [];
+        }
+      }
       Map<String, dynamic>? r;
       try {
         r = await client!.resources();
@@ -80,7 +87,9 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
         setState(() {
           busy = false;
           caps = null;
-          error = e.toString();
+          error = '${e.toString()}\n\nCheck three things: windows_helper.py is running on the laptop, '
+              'the address is the one it printed (http://<laptop-ip>:8799), and the key is the one in helper_key.txt. '
+              'The phone and the laptop must be on the same network.';
         });
       }
     }
@@ -215,7 +224,26 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
               label: const Text('Connect'),
             ),
             if (status.isNotEmpty) ...[const SizedBox(height: 8), Text(status, style: Theme.of(context).textTheme.bodySmall)],
-            if (error != null) ...[const SizedBox(height: 8), Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))],
+            if (caps != null && caps!.limitations.isNotEmpty)
+        Container(
+          margin: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.tertiaryContainer,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('The laptop is running an older helper', style: Theme.of(context).textTheme.labelLarge),
+            const SizedBox(height: 4),
+            Text(caps!.limitations.join(' '), style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 6),
+            SelectableText(
+              'github.com/ghostfreak5636-lgtm/VORAX/blob/fix/windows-helper-protocol/Tools/windows_helper.py',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            ),
+          ]),
+        ),
+      if (error != null) ...[const SizedBox(height: 8), Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))],
           ]),
       if (c != null) ...[
         visionSection(context, 'What this helper can do', note: c.summary, trailing: IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh), children: [
