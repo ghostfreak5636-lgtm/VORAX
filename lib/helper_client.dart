@@ -11,7 +11,12 @@ import 'package:http/http.dart' as http;
 class HelperException implements Exception {
   final String message;
   final int status;
-  HelperException(this.message, [this.status = 0]);
+
+  // Set when the address was https but a plain HTTP helper answered: the caller may retry over
+  // http on the same host, because that is a typing mistake, not a security decision.
+  final bool retryPlainHttp;
+
+  HelperException(this.message, [this.status = 0, this.retryPlainHttp = false]);
   @override
   String toString() => message;
 }
@@ -104,8 +109,40 @@ class HelperClient {
   final http.Client _client;
   final Duration timeout;
 
+  // The helper is a stdlib HTTP server with no certificate. If the owner writes https, the
+  // handshake fails with an error nobody can read, so the client retries once over http when the
+  // host is on their own network and reports that it did.
+  Uri _active;
+  bool _downgraded = false;
+
   HelperClient(this.base, this.key, {http.Client? client, this.timeout = const Duration(seconds: 10)})
-      : _client = client ?? http.Client();
+      : _active = base,
+        _client = client ?? http.Client();
+
+  Uri get address => _active;
+  bool get downgraded => _downgraded;
+
+  static final RegExp _privateV4 = RegExp(r'^(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)');
+
+  // Local names and private ranges: the owner's own network, where plain HTTP is the norm for a
+  // helper that has no certificate. A public host is never silently downgraded.
+  static bool isPrivateHost(String host) {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return false;
+    if (h == 'localhost' || h.endsWith('.local') || h.endsWith('.lan') || h.endsWith('.home')) return true;
+    if (h == '::1' || h.startsWith('fe80:') || h.startsWith('fd')) return true;
+    return _privateV4.hasMatch(h);
+  }
+
+  // The handshake failures a plain HTTP server produces when the phone speaks TLS.
+  static bool looksLikeTlsMismatch(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('handshakeexception') ||
+        s.contains('wrong_version_number') ||
+        s.contains('sslexception') ||
+        s.contains('tls') ||
+        s.contains('certificate');
+  }
 
   // Accepts "192.168.1.5:8799", "http://host:8799/" and refuses anything that is not http(s).
   static Uri? parseBase(String raw) {
@@ -127,7 +164,18 @@ class HelperClient {
       };
 
   Future<Map<String, dynamic>> _send(String method, String path, {Map<String, dynamic>? body, bool emptyBody = false}) async {
-    final uri = Uri.parse('${base.toString()}$path');
+    try {
+      return await _sendTo(_active, method, path, body: body, emptyBody: emptyBody);
+    } on HelperException catch (e) {
+      if (!e.retryPlainHttp || _downgraded) rethrow;
+      _active = _active.replace(scheme: 'http');
+      _downgraded = true;
+      return _sendTo(_active, method, path, body: body, emptyBody: emptyBody);
+    }
+  }
+
+  Future<Map<String, dynamic>> _sendTo(Uri target, String method, String path, {Map<String, dynamic>? body, bool emptyBody = false}) async {
+    final uri = Uri.parse('${target.toString()}$path');
     late http.Response r;
     try {
       switch (method) {
@@ -143,6 +191,15 @@ class HelperClient {
     } on TimeoutException {
       throw HelperException('the helper did not answer in ${timeout.inSeconds}s');
     } catch (e) {
+      if (target.scheme == 'https' && looksLikeTlsMismatch(e)) {
+        if (isPrivateHost(target.host)) {
+          throw HelperException('$path: this address asked for https, but the helper speaks plain http', 0, true);
+        }
+        throw HelperException(
+          '$path: this address asked for https, but the helper has no certificate. '
+          'Use http:// on your own network, or put the helper behind a TLS proxy.',
+        );
+      }
       throw HelperException('could not reach the helper: $e');
     }
     Map<String, dynamic> j = const {};

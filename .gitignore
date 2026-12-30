@@ -5,6 +5,7 @@ signing/
 key.properties
 
 # Build and test artifacts
+build/
 .dart_tool/
 __pycache__/
 pubspec.lock

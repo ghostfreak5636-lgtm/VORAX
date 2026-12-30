@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/**'
       - 'lib/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
 permissions:
@@ -25,3 +26,5 @@ jobs:
         run: python3 Tools/logic_tests/extract.py
       - name: Analyze Flutter application
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Build the screens in a widget test
+        run: flutter test

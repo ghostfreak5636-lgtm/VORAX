@@ -110,8 +110,10 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
       await audit.load();
       await audit.record(kind: AuditKind.desktop, actor: 'owner', action: 'helper_connect', params: {'host': base.host, 'protocol': c.protocol});
       if (!mounted) return;
+      final corrected = client!.address;
+      if (client!.downgraded) urlCtl.text = corrected.toString();
       final link = HelperLink(
-        address: base.toString(),
+        address: corrected.toString(),
         key: key,
         lastOk: DateTime.now().millisecondsSinceEpoch,
         platform: c.platform,
@@ -125,19 +127,43 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
         resources = r;
         busy = false;
         saved = link;
-        status = c.legacy ? 'Connected to ${link.label} with an older helper' : 'Connected to ${link.label}';
+        status = c.legacy
+            ? 'Connected to ${link.label} with an older helper'
+            : client!.downgraded
+                ? 'Connected to ${link.label} over plain http: the helper has no certificate, so https was not possible. The address is corrected above and saved.'
+                : 'Connected to ${link.label}';
       });
     } on HelperException catch (e) {
       if (mounted) {
         setState(() {
           busy = false;
           caps = null;
-          error = '${e.toString()}\n\nCheck three things: windows_helper.py is running on the laptop, '
-              'the address is the one it printed (http://<laptop-ip>:8799), and the key is the one in helper_key.txt. '
-              'The phone and the laptop must be on the same network.';
+          status = '';
+          error = '${e.toString()}\n\n${_nextStep(e)}';
         });
       }
     }
+  }
+
+  // One sentence that names the thing to change, chosen from what the helper said.
+  String _nextStep(HelperException e) {
+    final m = e.message.toLowerCase();
+    if (m.contains('plain http')) {
+      return 'The helper has no certificate. Use http://<laptop-ip>:8799, not https.';
+    }
+    if (m.contains('answered http 404')) {
+      return 'Something answered on that port but not the helper route. Check the port windows_helper.py printed.';
+    }
+    if (m.contains('wrong or missing key')) {
+      return 'The key does not match. Copy it again from helper_key.txt on the laptop.';
+    }
+    if (m.contains('did not answer')) {
+      return 'The address is right but nothing replied in time. Check that windows_helper.py is still running and that the phone and laptop are on the same network.';
+    }
+    if (m.contains('could not reach')) {
+      return 'Nothing answered at that address. Check the laptop IP (ipconfig), port 8799, and the Windows firewall for python.';
+    }
+    return 'Check that windows_helper.py is running, the address is the one it printed, and the key is from helper_key.txt.';
   }
 
   Future<void> _refresh() async {

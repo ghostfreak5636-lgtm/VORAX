@@ -58,6 +58,54 @@ Future<void> run(Harness h) async {
   notHelper.dispose();
   await stranger.close(force: true);
 
+  // The owner typed https:// in front of a plain HTTP helper and got an OpenSSL handshake error
+  // nobody could act on. The phone must correct that itself, on the owner's own network only.
+  h.group('Windows helper client: https typed in front of a plain http helper');
+  final plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  plain.listen((req) async {
+    final res = req.response;
+    if (req.uri.path == '/capabilities') {
+      res.statusCode = 200;
+      res.write(jsonEncode({
+        'ok': true,
+        'protocol_version': 2,
+        'features': ['session_scoped_requests', 'owner_approval'],
+        'limitations': <String>[],
+        'platform': 'win32',
+      }));
+    } else {
+      res.statusCode = 404;
+      res.write(jsonEncode({'error': 'not found'}));
+    }
+    await res.close();
+  });
+  final httpsClient = HelperClient(Uri.parse('https://127.0.0.1:${plain.port}'), 'k' * 24);
+  try {
+    final caps = await httpsClient.capabilities();
+    h.t('https in front of a plain helper still connects', caps.ok, caps.summary);
+    h.t('the client reports that it used http', httpsClient.downgraded);
+    h.t('the corrected address is http', httpsClient.address.scheme == 'http', httpsClient.address.toString());
+    h.t('the port is kept', httpsClient.address.port == plain.port);
+  } on HelperException catch (e) {
+    h.t('https in front of a plain helper still connects', false, e.toString());
+  }
+  httpsClient.dispose();
+  await plain.close(force: true);
+
+  h.group('Windows helper client: which hosts may be corrected');
+  h.t('a home address may be', HelperClient.isPrivateHost('192.168.0.33'));
+  h.t('a ten-dot address may be', HelperClient.isPrivateHost('10.1.2.3'));
+  h.t('172.16 may be', HelperClient.isPrivateHost('172.16.0.9'));
+  h.t('172.31 may be', HelperClient.isPrivateHost('172.31.0.9'));
+  h.t('172.32 may not', !HelperClient.isPrivateHost('172.32.0.9'));
+  h.t('localhost may be', HelperClient.isPrivateHost('localhost'));
+  h.t('a .local name may be', HelperClient.isPrivateHost('desk.local'));
+  h.t('loopback may be', HelperClient.isPrivateHost('127.0.0.1'));
+  h.t('a public address may not', !HelperClient.isPrivateHost('helper.example.com'));
+  h.t('an empty host may not', !HelperClient.isPrivateHost(''));
+  h.t('a handshake error is recognised', HelperClient.looksLikeTlsMismatch('HandshakeException: WRONG_VERSION_NUMBER'));
+  h.t('a refused connection is not a handshake error', !HelperClient.looksLikeTlsMismatch('SocketException: Connection refused'));
+
   h.group('Windows helper client: sessions, approval, results');
 
   final helperSource = File('../windows_helper.py');
