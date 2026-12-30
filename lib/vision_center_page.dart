@@ -4,11 +4,14 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'agent_registry.dart';
 import 'agent_runner.dart';
+import 'agent_transport.dart';
 import 'audit.dart';
 import 'helper_store.dart';
 import 'laptop_bridge.dart';
 import 'mission_engine.dart';
+import 'mission_preflight.dart';
 import 'mission_step.dart';
 import 'model_intel.dart';
 import 'native_bridge.dart';
@@ -91,6 +94,14 @@ class MissionTab extends StatefulWidget {
 class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMixin {
   final goalCtl = TextEditingController();
   final selected = <String>{'JARVIS', 'FRIDAY'};
+
+  // The engine's own agent list, filled when the tab opens. Empty means "not known yet", and the
+  // fixed list below is only a fallback for the case where the engine cannot be reached.
+  List<String> registered = const [];
+  String registryNote = '';
+  String engineError = '';
+  bool engineOk = false;
+  bool laptop = false;
   MissionEngine? engine;
   MissionPlan? plan;
   MissionSnapshot? saved;
@@ -106,7 +117,53 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   void initState() {
     super.initState();
     _loadSaved();
+    unawaited(_loadAgents());
   }
+
+  // A ticked name the engine does not have wastes a whole step on 404 Unknown model.
+  Future<void> _loadAgents() async {
+    final link = await HelperStore.load();
+    if (mounted) setState(() => laptop = link != null);
+    try {
+      final ep = await agentEndpoint();
+      if (ep == null) {
+        if (mounted) setState(() => engineError = 'the background engine is not available');
+        return;
+      }
+      final names = await AgentTransport.agentNames(base: Uri.parse(ep.base), key: ep.key);
+      if (!mounted) return;
+      setState(() {
+        engineOk = true;
+        engineError = '';
+        registered = names;
+        final r = AgentRegistry.resolve(selected.toList(), names);
+        selected
+          ..clear()
+          ..addAll(r.known);
+        registryNote = names.isEmpty
+            ? 'The engine listed no agents. Register an agent in OMNILINK before running a mission.'
+            : AgentRegistry.warning(r.unknown, names);
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          engineOk = false;
+          engineError = '$e';
+          registryNote = 'Could not read the agent list from the engine: $e';
+        });
+      }
+    }
+  }
+
+  List<Check> get checks => MissionPreflight.check(
+        engine: engineOk,
+        agents: registered,
+        chosen: selected.toList(),
+        laptop: laptop,
+        engineError: engineError,
+      );
+
+  List<String> get workerChoices => registered.isEmpty ? missionWorkers : registered;
 
   Future<void> _loadSaved() async {
     final snap = await MissionStore.load();
@@ -133,28 +190,48 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               '${laptop ? computerNote : 'No laptop is connected, so you cannot run anything on it. Do not pretend you did.'}'
               '\n$_reportContract',
             );
-            final report = WorkerReport.parse(text);
-            if (!report.complete) return TaskRun.failed('the report did not use the eight headings', worker: worker);
-            final tests = TestReport.parse(text);
+            var body = text;
+            var report = WorkerReport.parse(body);
+            if (!report.complete) {
+              // Models drift off the format. One firm reminder is cheaper than a failed step.
+              final again = await _ask(
+                worker,
+                'Your last answer could not be read. Reply with ONLY the eight headings, one per line, '
+                'each followed by one line of plain text. Write "none" when a heading has nothing.\n'
+                'Assigned task:\nFiles inspected:\nFiles modified:\nActions performed:\n'
+                'Tests executed:\nTest results:\nErrors encountered:\nRemaining work:\n\n'
+                'Your last answer was:\n${text.length > 1200 ? text.substring(0, 1200) : text}',
+              );
+              body = again;
+              report = WorkerReport.parse(again);
+            }
+            if (!report.complete) {
+              final said = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+              return TaskRun.failed(
+                'the agent did not answer with the eight headings (it said: "${said.length > 120 ? '${said.substring(0, 120)}…' : said}")',
+                worker: worker,
+              );
+            }
+            final tests = TestReport.parse(body);
             if (tests.failed > 0) {
               return TaskRun.failed('failing tests: ${tests.failures.take(3).join(' | ')}', worker: worker);
             }
             // The agent's laptop actions are the work. Until they run, the step has done nothing.
-            final actions = MissionStep.computerActions(text).take(6).toList();
+            final actions = MissionStep.computerActions(body).take(6).toList();
             final results = <Map<String, dynamic>>[];
             for (final a in actions) {
               results.add(await _onLaptop(a));
             }
             final v = MissionStep.verdict(
               prompt: task.prompt,
-              report: text,
+              report: body,
               actions: actions,
               results: results,
               hasLaptop: laptop,
             );
-            final body = MissionStep.stripBlocks(text) + v.trace;
+            final clean = MissionStep.stripBlocks(body) + v.trace;
             if (!v.ok) return TaskRun.failed(v.line, worker: worker);
-            return TaskRun.ok('$body\n\n[step] ${v.line}', worker: worker);
+            return TaskRun.ok('$clean\n\n[step] ${v.line}', worker: worker);
           } catch (err) {
             return TaskRun.failed('$err', worker: worker);
           }
@@ -213,6 +290,17 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     if (selected.isEmpty) {
       setState(() => error = 'Pick at least one agent.');
       return;
+    }
+    if (registered.isNotEmpty) {
+      final r = AgentRegistry.resolve(selected.toList(), registered);
+      if (r.unknown.isNotEmpty) {
+        setState(() => error = AgentRegistry.warning(r.unknown, registered));
+        return;
+      }
+      if (r.known.isEmpty) {
+        setState(() => error = 'Pick at least one agent the engine has.');
+        return;
+      }
     }
     setState(() {
       planning = true;
@@ -324,13 +412,37 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
             ),
             const SizedBox(height: 10),
             Wrap(spacing: 6, runSpacing: 4, children: [
-              for (final w in missionWorkers)
+              for (final w in workerChoices)
                 FilterChip(
                   label: Text(w),
                   selected: selected.contains(w),
                   onSelected: (v) => setState(() => v ? selected.add(w) : selected.remove(w)),
                 ),
             ]),
+            const SizedBox(height: 8),
+            for (final c in checks)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(
+                  switch (c.level) {
+                    CheckLevel.ok => Icons.check_circle_outline,
+                    CheckLevel.warn => Icons.info_outline,
+                    CheckLevel.stop => Icons.error_outline,
+                  },
+                  size: 16,
+                  color: switch (c.level) {
+                    CheckLevel.ok => Colors.green,
+                    CheckLevel.warn => Colors.amber,
+                    CheckLevel.stop => Theme.of(context).colorScheme.error,
+                  },
+                ),
+                const SizedBox(width: 6),
+                Expanded(child: Text(c.line, style: const TextStyle(fontSize: 12))),
+              ]),
+            if (registryNote.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(registryNote, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
+              ),
             const SizedBox(height: 6),
             Row(children: [
               FilledButton.icon(
@@ -340,7 +452,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               ),
               const SizedBox(width: 10),
               FilledButton.tonalIcon(
-                onPressed: plan == null || running ? null : _runPlan,
+                onPressed: plan == null || running || !MissionPreflight.canRun(checks) ? null : _runPlan,
                 icon: const Icon(Icons.play_arrow),
                 label: const Text('Run'),
               ),
