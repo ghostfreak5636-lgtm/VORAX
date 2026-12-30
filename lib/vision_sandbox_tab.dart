@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'agent_runner.dart';
 import 'audit.dart';
 import 'sandbox.dart';
+import 'sandbox_store.dart';
 import 'sandbox_runner.dart';
 import 'vision_ui.dart';
 import 'web_tools.dart';
@@ -34,9 +36,62 @@ class _SandboxTabState extends State<SandboxTab> with AutomaticKeepAliveClientMi
   bool running = false;
   String note = '';
   final attempts = <FixAttempt>[];
+  SandboxStore store = SandboxStore();
+  bool storeLoaded = false;
 
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    SandboxStore.load().then((s) {
+      if (mounted) setState(() {
+        store = s;
+        storeLoaded = true;
+      });
+    });
+  }
+
+  Future<void> _saveProject() async {
+    final r = _request();
+    final why = RunGuard.validate(r);
+    if (why != null) {
+      setState(() => error = why);
+      return;
+    }
+    final name = await showVisionPrompt(context, 'Save this project as', nameCtl.text.replaceAll(RegExp(r'\.[^.]+$'), ''));
+    if (name == null || name.trim().isEmpty) return;
+    final existing = store.projects.where((p) => p.name.trim().toLowerCase() == name.trim().toLowerCase()).firstOrNull;
+    final dropped = await store.put(SandboxProject(
+      id: existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      name: name.trim(),
+      lang: r.lang,
+      files: Map<String, String>.from(r.files),
+      entry: r.entry,
+    ));
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(dropped == null ? 'Saved "${name.trim()}".' : 'Saved "${name.trim()}". The oldest project, "$dropped", was dropped.'),
+    ));
+  }
+
+  void _openProject(SandboxProject p) {
+    setState(() {
+      lang = p.lang;
+      nameCtl.text = p.entry;
+      codeCtl.text = p.files[p.entry] ?? '';
+      extra
+        ..clear()
+        ..addAll({for (final e in p.files.entries) if (e.key != p.entry) e.key: e.value});
+      lastRequest = null;
+      lastResult = null;
+      attempts.clear();
+      note = '';
+      error = null;
+    });
+  }
 
   @override
   void dispose() {
@@ -153,47 +208,8 @@ class _SandboxTabState extends State<SandboxTab> with AutomaticKeepAliveClientMi
     }
   }
 
-  Future<String> _askAgent(String prompt) async {
-    final ep = await agentEndpoint();
-    if (ep == null) throw 'The background engine is not available.';
-    final started = DateTime.now();
-    final audit = AuditLog();
-    await audit.load();
-    try {
-      final res = await http
-          .post(
-            Uri.parse('${ep.base}/agents/jarvis/chat/completions'),
-            headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${ep.key}'},
-            body: jsonEncode({
-              'messages': [
-                {'role': 'user', 'content': prompt}
-              ]
-            }),
-          )
-          .timeout(const Duration(minutes: 4));
-      if (res.statusCode != 200) throw 'the agent answered ${res.statusCode}';
-      final j = jsonDecode(utf8.decode(res.bodyBytes));
-      final text = (j['choices'][0]['message']['content'] ?? '').toString();
-      await audit.record(
-        kind: AuditKind.agent,
-        actor: 'jarvis',
-        action: 'sandbox_repair',
-        params: {'chars': text.length},
-        durationMs: DateTime.now().difference(started).inMilliseconds,
-      );
-      return text;
-    } catch (e) {
-      await audit.record(
-        kind: AuditKind.agent,
-        actor: 'jarvis',
-        action: 'sandbox_repair',
-        result: 'error',
-        error: '$e',
-        durationMs: DateTime.now().difference(started).inMilliseconds,
-      );
-      rethrow;
-    }
-  }
+  Future<String> _askAgent(String prompt) =>
+      AgentRunner.ask('jarvis', prompt, action: 'sandbox_repair');
 
   @override
   Widget build(BuildContext context) {
@@ -241,6 +257,31 @@ class _SandboxTabState extends State<SandboxTab> with AutomaticKeepAliveClientMi
             ),
           if (note.isNotEmpty) Text('Agent: $note', style: t.textTheme.bodySmall),
         ]),
+      visionSection(context, 'Saved projects', note: storeLoaded ? store.stats() : 'loading…', children: [
+        Wrap(spacing: 8, children: [
+          OutlinedButton.icon(onPressed: _saveProject, icon: const Icon(Icons.save_outlined), label: const Text('Save this project')),
+        ]),
+        if (storeLoaded && store.projects.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('Nothing saved yet. A project you save is here tomorrow, on this phone only.', style: Theme.of(context).textTheme.bodySmall),
+          ),
+        for (final p in store.projects)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(p.name),
+            subtitle: Text('${p.lang == RunLang.python ? 'Python' : 'JavaScript'} · ${p.files.length} file${p.files.length == 1 ? '' : 's'} · ${p.chars} chars'),
+            onTap: () => _openProject(p),
+            trailing: IconButton(
+              icon: const Icon(Icons.delete_outline),
+              onPressed: () async {
+                await store.remove(p.id);
+                if (mounted) setState(() {});
+              },
+            ),
+          ),
+      ]),
       visionSection(context, 'More files', note: 'Optional. A module the entry file can import.', children: [
         for (final e in extra.entries.toList())
           ListTile(

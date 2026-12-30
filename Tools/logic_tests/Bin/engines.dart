@@ -11,6 +11,7 @@ import 'multimodal_test.dart' as multimodal;
 import 'context_test.dart' as context;
 import 'sandbox_runner_test.dart' as sandboxRunner;
 import 'distill_test.dart' as distill;
+import 'store_test.dart' as stores;
 
 // Runs the engine suites. Kept apart from Bin/main.dart so the original 97 logic checks
 // keep their own output, and CI can run both.
@@ -28,5 +29,6 @@ Future<void> main() async {
   await context.run(h);
   await sandboxRunner.run(h);
   await distill.run(h);
+  await stores.run(h);
   h.report();
 }

@@ -1,0 +1,71 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../lib/overnight.dart';
+import '../lib/sandbox.dart';
+import '../lib/sandbox_store.dart';
+import '../lib/schedule_engine.dart';
+import 'harness.dart';
+
+// Saved projects and the overnight sweep. Both are storage plus rules, so both can be checked
+// without a phone: what survives, what is dropped, and what is never claimed.
+Future<void> run(Harness h) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.clear();
+
+  h.group('Sandbox projects: kept, replaced, and never silently lost');
+  final store = SandboxStore();
+  final dropped = await store.put(SandboxProject(id: '1', name: 'Parser', lang: RunLang.js, files: {'main.js': 'console.log(1)'}, entry: 'main.js'));
+  h.t('a project is saved', store.projects.length == 1 && dropped == null);
+  h.t('nothing is dropped when there is room', dropped == null);
+
+  await store.put(SandboxProject(id: '2', name: 'parser', lang: RunLang.python, files: {'main.py': 'print(1)'}, entry: 'main.py'));
+  h.t('the same name replaces, it does not duplicate', store.projects.length == 1, '${store.projects.length}');
+  h.t('the newer version wins', store.projects.first.lang == RunLang.python);
+
+  final again = await SandboxStore.load();
+  h.t('projects survive a restart', again.projects.length == 1 && again.projects.first.files.containsKey('main.py'));
+  h.t('the entry file survives', again.projects.first.entry == 'main.py');
+
+  for (var i = 0; i < SandboxStore.keep + 3; i++) {
+    await store.put(SandboxProject(id: 'x$i', name: 'p$i', lang: RunLang.js, files: {'main.js': 'x'}, entry: 'main.js'));
+  }
+  h.t('the list is capped', store.projects.length == SandboxStore.keep, '${store.projects.length}');
+  h.t('the newest is first', store.projects.first.name == 'p${SandboxStore.keep + 2}', store.projects.first.name);
+  final overflow = await store.put(SandboxProject(id: 'last', name: 'last', lang: RunLang.js, files: {'main.js': 'x'}, entry: 'main.js'));
+  h.t('the owner is told what was dropped', overflow != null && overflow.isNotEmpty, '$overflow');
+
+  h.t('a saved project can be removed', await store.remove('last'));
+  h.t('removing something unknown reports it', !await store.remove('nope'));
+  h.t('stats mention the newest project', store.stats().contains('saved'));
+
+  h.group('Sandbox projects: a broken record is skipped, not fatal');
+  final recovered = SandboxStore(projects: [
+    if (SandboxProject.fromJson({'id': 'a', 'name': 'good', 'files': {'main.js': 'x'}, 'entry': 'main.js'}) != null)
+      SandboxProject.fromJson({'id': 'a', 'name': 'good', 'files': {'main.js': 'x'}, 'entry': 'main.js'})!,
+  ]);
+  h.t('a record without files is refused', SandboxProject.fromJson({'id': 'b', 'name': 'bad'}) == null);
+  h.t('a record with no matching entry falls back to the first file',
+      SandboxProject.fromJson({'id': 'c', 'name': 'c', 'files': {'a.js': 'x'}, 'entry': 'gone.js'})?.entry == 'a.js');
+  h.t('a good record loads', recovered.projects.single.name == 'good');
+
+  h.group('Overnight sweep: scheduled once, described honestly');
+  final engine = ScheduleEngine();
+  h.t('nothing is scheduled at first', !Overnight.alreadyThere(engine));
+  h.t('installing works', await Overnight.install(engine));
+  h.t('installing twice is refused', !await Overnight.install(engine));
+  h.t('exactly one sweep exists', engine.jobs.where((j) => j.title == Overnight.title).length == 1, '${engine.jobs.length}');
+  h.t('the sweep is daily at 02:00', engine.jobs.single.hour == 2 && engine.jobs.single.minute == 0);
+  h.t('the sweep has a real prompt', engine.jobs.single.prompt.contains('overnight sweep'));
+
+  final now = DateTime(2026, 12, 30, 14, 52);
+  final desc = Overnight.describe(engine, now);
+  h.t('the next run is described, not invented', desc.startsWith('next 31/12 at 02:00'), desc);
+  engine.jobs.single.enabled = false;
+  h.t('a paused sweep says so', Overnight.describe(engine, now) == 'paused');
+  h.t('an absent sweep says so', Overnight.describe(ScheduleEngine(), now) == 'not scheduled');
+
+  await Overnight.keepReport('Broken: none.\nNeeds you: nothing.\nNext: keep going.', at: 1700000000000, ok: true);
+  final report = await Overnight.lastReport();
+  h.t('the last report is kept', report != null && report['text'].toString().contains('Broken: none'));
+  h.t('the report keeps its time', report?['at'] == 1700000000000);
+}

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'agent_runner.dart';
 import 'audit.dart';
 import 'mission_engine.dart';
 import 'model_intel.dart';
@@ -143,32 +144,8 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     }
   }
 
-  Future<String> _ask(String agent, String message) async {
-    final ep = await agentEndpoint();
-    if (ep == null) throw 'The background engine is not available.';
-    final started = DateTime.now();
-    final audit = AuditLog();
-    await audit.load();
-    try {
-      final r = await http
-          .post(Uri.parse('${ep.base}/agents/${agent.toLowerCase()}/chat/completions'),
-              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${ep.key}'},
-              body: jsonEncode({
-                'messages': [
-                  {'role': 'user', 'content': message}
-                ]
-              }))
-          .timeout(const Duration(minutes: 4));
-      if (r.statusCode != 200) throw 'error ${r.statusCode}';
-      final j = jsonDecode(utf8.decode(r.bodyBytes));
-      final text = (j['choices'][0]['message']['content'] ?? '').toString();
-      await audit.record(kind: AuditKind.agent, actor: agent, action: 'mission_task', params: {'chars': text.length}, durationMs: DateTime.now().difference(started).inMilliseconds);
-      return text;
-    } catch (e) {
-      await audit.record(kind: AuditKind.agent, actor: agent, action: 'mission_task', result: 'error', error: '$e', durationMs: DateTime.now().difference(started).inMilliseconds);
-      rethrow;
-    }
-  }
+  Future<String> _ask(String agent, String message) =>
+      AgentRunner.ask(agent, message, action: 'mission_task');
 
   Future<void> _makePlan() async {
     final goal = goalCtl.text.trim();

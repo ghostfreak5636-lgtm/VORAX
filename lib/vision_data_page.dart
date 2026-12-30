@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'audit.dart';
+import 'agent_runner.dart';
 import 'context_builder.dart';
 import 'memory_distiller.dart';
+import 'overnight.dart';
 import 'memory_engine.dart';
 import 'personalization.dart';
 import 'schedule_engine.dart';
@@ -129,7 +131,20 @@ class _MemoryTabState extends State<MemoryTab> with AutomaticKeepAliveClientMixi
         if (MemoryDistiller.waiting(engine) > 0)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: visionChip(context, '${MemoryDistiller.waiting(engine)} waiting for approval', icon: Icons.pending_actions, color: Theme.of(context).colorScheme.tertiary),
+            child: Row(children: [
+              Expanded(
+                child: visionChip(context, '${MemoryDistiller.waiting(engine)} waiting for approval', icon: Icons.pending_actions, color: Theme.of(context).colorScheme.tertiary),
+              ),
+              TextButton(
+                onPressed: () async {
+                  for (final m in engine.items.where((i) => i.active && !i.approved).toList()) {
+                    await engine.approve(m.id, isPrivate: m.private);
+                  }
+                  if (mounted) setState(() {});
+                },
+                child: const Text('Approve all'),
+              ),
+            ]),
           ),
         TextField(
           controller: searchCtl,
@@ -239,6 +254,8 @@ class _JobsTabState extends State<JobsTab> with AutomaticKeepAliveClientMixin {
   ScheduleEngine engine = ScheduleEngine();
   bool loaded = false;
   String? error;
+  String? runningJob;
+  String? sweep;
 
   @override
   bool get wantKeepAlive => true;
@@ -251,7 +268,13 @@ class _JobsTabState extends State<JobsTab> with AutomaticKeepAliveClientMixin {
 
   Future<void> _load() async {
     engine = await ScheduleEngine.load();
-    if (mounted) setState(() => loaded = true);
+    final last = await Overnight.lastReport();
+    if (mounted) {
+      setState(() {
+        sweep = (last?['text'] ?? '').toString().isEmpty ? null : last!['text'].toString();
+        loaded = true;
+      });
+    }
   }
 
   Future<void> _addJob() async {
@@ -298,12 +321,46 @@ class _JobsTabState extends State<JobsTab> with AutomaticKeepAliveClientMixin {
     if (mounted) setState(() => error = null);
   }
 
+  // Runs the job for real and records what actually happened. A job that could not run is a
+  // failure in the history, never a cheerful "started".
   Future<void> _runNow(ScheduledJob job) async {
+    if (runningJob != null) return;
     final audit = AuditLog();
     await audit.load();
     await audit.record(kind: AuditKind.scheduled, actor: 'owner', action: 'run_now', params: {'job': job.title}, approval: 'approved');
-    await engine.markRun(job.id, ok: true, text: 'started from the phone at ${clockTime(DateTime.now().millisecondsSinceEpoch)}');
-    if (mounted) setState(() {});
+    setState(() => runningJob = job.id);
+    final started = DateTime.now();
+    try {
+      final text = await AgentRunner.ask('jarvis', job.prompt, action: 'job_run', timeout: const Duration(minutes: 6));
+      final ms = DateTime.now().difference(started).inMilliseconds;
+      await engine.markRun(job.id, ok: true, text: text, durationMs: ms, approval: 'approved');
+      if (job.title.trim().toLowerCase() == Overnight.title.toLowerCase()) {
+        await Overnight.keepReport(text, at: DateTime.now().millisecondsSinceEpoch, ok: true);
+      }
+      if (mounted) {
+        setState(() => sweep = text);
+        await showVisionText(context, job.title, text);
+      }
+    } catch (e) {
+      final ms = DateTime.now().difference(started).inMilliseconds;
+      await engine.markRun(job.id, ok: false, error: '$e', durationMs: ms, approval: 'approved');
+      if (mounted) setState(() => error = 'The job could not run: $e');
+    } finally {
+      if (mounted) setState(() => runningJob = null);
+    }
+  }
+
+  Future<void> _installSweep() async {
+    final added = await Overnight.install(engine);
+    if (!mounted) return;
+    setState(() {});
+    if (!added) {
+      setState(() => error = 'The overnight sweep is already scheduled.');
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Overnight sweep scheduled for 02:00. It runs the next time the app is open after that.')),
+    );
   }
 
   @override
@@ -312,6 +369,27 @@ class _JobsTabState extends State<JobsTab> with AutomaticKeepAliveClientMixin {
     if (!loaded) return const Center(child: CircularProgressIndicator());
     final now = DateTime.now();
     return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+      visionSection(context, 'Overnight sweep', note: Overnight.describe(engine, DateTime.now()), children: [
+        Text(
+          'One job at 02:00 that reads the app and reports what is broken, what needs you, and what to do next. '
+          'It runs the next time the app is open after that time, because Android will not wake an app by itself.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          FilledButton.icon(
+            onPressed: Overnight.alreadyThere(engine) ? null : _installSweep,
+            icon: const Icon(Icons.nightlight_outlined),
+            label: Text(Overnight.alreadyThere(engine) ? 'Scheduled' : 'Schedule the sweep'),
+          ),
+          if (sweep != null)
+            OutlinedButton.icon(
+              onPressed: () => showVisionText(context, 'Last sweep', sweep!),
+              icon: const Icon(Icons.article_outlined),
+              label: const Text('Read the last report'),
+            ),
+        ]),
+      ]),
       visionSection(context, 'Scheduled jobs', note: engine.stats(), trailing: IconButton(icon: const Icon(Icons.add), onPressed: _addJob), children: [
         if (engine.jobs.isEmpty) visionEmpty(context, 'No jobs yet. Add one and Vision will run it while the app is alive.'),
         for (final j in engine.jobs)
