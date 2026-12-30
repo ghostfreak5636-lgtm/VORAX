@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../lib/helper_client.dart';
+import '../lib/helper_store.dart';
 import '../lib/overnight.dart';
 import '../lib/sandbox.dart';
 import '../lib/sandbox_store.dart';
@@ -68,4 +70,36 @@ Future<void> run(Harness h) async {
   final report = await Overnight.lastReport();
   h.t('the last report is kept', report != null && report['text'].toString().contains('Broken: none'));
   h.t('the report keeps its time', report?['at'] == 1700000000000);
+
+  h.group('Laptop link: remembered, shown, and forgotten');
+  h.t('nothing is remembered at first', await HelperStore.load() == null);
+  await HelperStore.save(const HelperLink(address: 'http://192.168.0.33:8799', key: 'abcdefghijklmnopqrstuvwx', platform: 'win32', protocol: 2, lastOk: 1700000000000));
+  final link = await HelperStore.load();
+  h.t('the link survives a restart', link != null && link.address == 'http://192.168.0.33:8799');
+  h.t('the key survives too', link?.key == 'abcdefghijklmnopqrstuvwx');
+  h.t('the platform is remembered', link?.platform == 'win32');
+  h.t('the link counts as complete', link?.complete == true);
+  h.t('the label is the host, never the key', link?.label == '192.168.0.33', '${link?.label}');
+  await HelperStore.clear();
+  h.t('forgetting really forgets', await HelperStore.load() == null);
+
+  h.t('a link without a key is refused', HelperLink.fromJson({'address': 'http://x:8799', 'key': 'short'}) == null);
+  h.t('a link without an address is refused', HelperLink.fromJson({'key': 'abcdefghijklmnopqrstuvwx'}) == null);
+  h.t('a short key is not complete', const HelperLink(address: 'http://x:8799', key: 'short').complete == false);
+
+  h.group('Capabilities: an old helper is marked, a normal one is not');
+  final normal = HelperCapabilities.fromJson({
+    'ok': true,
+    'protocol_version': 2,
+    'features': ['session_scoped_requests', 'owner_approval'],
+    'limitations': ['one physical Windows desktop'],
+    'platform': 'win32',
+  });
+  h.t('a current helper is not marked old', !normal.legacy);
+  h.t('its limitations are kept as notes', normal.limitations.single.contains('physical'));
+  h.t('it supports sessions', normal.supportsSessions);
+  final fallback = HelperCapabilities(ok: true, protocol: 1, features: const <String>{}, limitations: const [], platform: 'win32', legacy: true);
+  h.t('the fallback is marked old', fallback.legacy);
+  h.t('the fallback claims no sessions', !fallback.supportsSessions);
+  h.t('the fallback claims no file operations', !fallback.supportsFileOps);
 }

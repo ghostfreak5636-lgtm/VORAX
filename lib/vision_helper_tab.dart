@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'audit.dart';
 import 'helper_client.dart';
+import 'helper_store.dart';
 import 'vision_ui.dart';
 
 // LAPTOP: agent sessions on the Windows helper. Every action still waits for the owner's
@@ -25,9 +26,43 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
   String? error;
   String status = '';
   bool busy = false;
+  HelperLink? saved;
 
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSaved();
+  }
+
+  Future<void> _loadSaved() async {
+    final link = await HelperStore.load();
+    if (!mounted) return;
+    setState(() {
+      saved = link;
+      if (link != null) {
+        urlCtl.text = link.address;
+        keyCtl.text = link.key;
+      }
+    });
+    if (link != null && link.complete) await _connect(remember: false);
+  }
+
+  Future<void> _forget() async {
+    await HelperStore.clear();
+    if (!mounted) return;
+    setState(() {
+      saved = null;
+      caps = null;
+      sessions = [];
+      resources = null;
+      status = '';
+      error = null;
+      keyCtl.clear();
+    });
+  }
 
   @override
   void dispose() {
@@ -37,7 +72,7 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  Future<void> _connect({bool remember = true}) async {
     final base = HelperClient.parseBase(urlCtl.text);
     if (base == null) {
       setState(() => error = 'Write the helper address like 192.168.1.5:8799 or https://my-pc:8799.');
@@ -75,12 +110,22 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
       await audit.load();
       await audit.record(kind: AuditKind.desktop, actor: 'owner', action: 'helper_connect', params: {'host': base.host, 'protocol': c.protocol});
       if (!mounted) return;
+      final link = HelperLink(
+        address: base.toString(),
+        key: key,
+        lastOk: DateTime.now().millisecondsSinceEpoch,
+        platform: c.platform,
+        protocol: c.protocol,
+      );
+      if (remember) await HelperStore.save(link);
+      if (!mounted) return;
       setState(() {
         caps = c;
         sessions = s;
         resources = r;
         busy = false;
-        status = c.summary;
+        saved = link;
+        status = c.legacy ? 'Connected to ${link.label} with an older helper' : 'Connected to ${link.label}';
       });
     } on HelperException catch (e) {
       if (mounted) {
@@ -218,13 +263,30 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
             const SizedBox(height: 8),
             TextField(controller: keyCtl, obscureText: true, decoration: const InputDecoration(labelText: 'Helper key', border: OutlineInputBorder())),
             const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: busy ? null : _connect,
-              icon: busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
-              label: const Text('Connect'),
-            ),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              FilledButton.icon(
+                onPressed: busy ? null : _connect,
+                icon: busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
+                label: const Text('Connect'),
+              ),
+              if (saved != null)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _forget,
+                  icon: const Icon(Icons.link_off),
+                  label: const Text('Forget this laptop'),
+                ),
+            ]),
+            if (saved != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Remembered on this phone: ${saved!.label}${saved!.lastOk == 0 ? '' : ' · last connected ${clockTime(saved!.lastOk)}'}. '
+                  'The key is kept here, never in the audit log.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             if (status.isNotEmpty) ...[const SizedBox(height: 8), Text(status, style: Theme.of(context).textTheme.bodySmall)],
-            if (caps != null && caps!.limitations.isNotEmpty)
+            if (caps != null && caps!.legacy)
         Container(
           margin: const EdgeInsets.only(top: 8),
           padding: const EdgeInsets.all(10),
@@ -235,7 +297,11 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('The laptop is running an older helper', style: Theme.of(context).textTheme.labelLarge),
             const SizedBox(height: 4),
-            Text(caps!.limitations.join(' '), style: Theme.of(context).textTheme.bodySmall),
+            Text(
+              'This helper has no /capabilities route, so the app cannot ask what it can do. '
+              'Replace windows_helper.py on the laptop with the current file, then press Connect again.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
             const SizedBox(height: 6),
             SelectableText(
               'github.com/ghostfreak5636-lgtm/VORAX/blob/fix/windows-helper-protocol/Tools/windows_helper.py',

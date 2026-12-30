@@ -29,7 +29,8 @@ Future<void> run(Harness h) async {
     h.t('an older helper still connects', caps.ok, caps.summary);
     h.t('it is treated as protocol 1', caps.protocol == 1, '${caps.protocol}');
     h.t('the app knows sessions are unavailable', !caps.supportsSessions);
-    h.t('the app says the helper is old', caps.limitations.join(' ').contains('older than the app'), caps.limitations.join(' '));
+    h.t('the app marks the helper as old', caps.legacy);
+    h.t('its own limitation notes are not mistaken for age', caps.limitations.isEmpty, caps.limitations.join(' '));
   } on HelperException catch (e) {
     h.t('an older helper still connects', false, e.toString());
   }

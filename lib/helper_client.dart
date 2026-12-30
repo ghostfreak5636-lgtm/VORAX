@@ -23,12 +23,17 @@ class HelperCapabilities {
   final List<String> limitations;
   final String platform;
 
+  // True only when the app had to fall back because /capabilities was missing. The helper's own
+  // limitation notes are normal and must never be read as "this file is old".
+  final bool legacy;
+
   const HelperCapabilities({
     required this.ok,
     required this.protocol,
     required this.features,
     required this.limitations,
     this.platform = '',
+    this.legacy = false,
   });
 
   bool has(String feature) => features.contains(feature);
@@ -180,8 +185,9 @@ class HelperClient {
         ok: true,
         protocol: 1,
         features: const <String>{},
-        limitations: const ['This helper is older than the app, so sessions and file operations are unavailable. Replace windows_helper.py on the laptop with the current one.'],
+        limitations: const [],
         platform: name,
+        legacy: true,
       );
     }
   }
