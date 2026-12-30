@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'audit.dart';
+import 'context_builder.dart';
 import 'memory_engine.dart';
 import 'personalization.dart';
 import 'schedule_engine.dart';
@@ -205,6 +206,15 @@ class _MemoryTabState extends State<MemoryTab> with AutomaticKeepAliveClientMixi
           OutlinedButton.icon(onPressed: _export, icon: const Icon(Icons.ios_share), label: const Text('Copy for the other device')),
           OutlinedButton.icon(onPressed: _import, icon: const Icon(Icons.download), label: const Text('Merge from the other device')),
           OutlinedButton.icon(onPressed: _migrate, icon: const Icon(Icons.move_down), label: const Text('Migrate the old memory')),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final block = await ContextBuilder.block();
+              if (!mounted) return;
+              await showVisionText(context, 'What the chat sees', block.isEmpty ? 'Nothing yet. Vision starts every chat with no memory of you.' : block);
+            },
+            icon: const Icon(Icons.visibility_outlined),
+            label: const Text('Preview what the chat sees'),
+          ),
         ]),
       ]),
     ]);

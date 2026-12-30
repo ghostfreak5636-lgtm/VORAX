@@ -14,7 +14,7 @@ for name in ("safety.dart", "lessons.dart", "learning.dart", "metrics.dart"):
 # Engine modules: pure Dart (no Flutter, no plugins), so the real code runs in these tests.
 for name in ("mission_engine.dart", "model_intel.dart", "memory_engine.dart", "audit.dart",
              "sandbox.dart", "schedule_engine.dart", "personalization.dart", "multimodal.dart",
-             "helper_client.dart"):
+             "helper_client.dart", "context_builder.dart"):
     if os.path.exists(os.path.join(lib, name)):
         wr(name, rd(name))
 rd_ = rd("repo_doctor.dart")

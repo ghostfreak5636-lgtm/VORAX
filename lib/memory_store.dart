@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:archive/archive.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'context_builder.dart';
+
 // ONE memory and ONE file shelf for the whole app (chat, Playground, Workshop, calls).
 class MemoryStore {
   static Future<String> notes() async {
@@ -14,13 +16,9 @@ class MemoryStore {
     }
   }
 
-  // A short block to add to any system prompt.
-  static Future<String> block({int maxChars = 1200}) async {
-    final n = await notes();
-    if (n.isEmpty) return '';
-    final t = n.length > maxChars ? n.substring(0, maxChars) : n;
-    return '\n\nWhat you know about the user (use naturally, only when relevant):\n$t';
-  }
+  // A short block to add to any system prompt: the old notes plus the approved long-term
+  // memories and the owner profile, so every screen feeds the model the same picture.
+  static Future<String> block({int maxChars = 1200}) => ContextBuilder.block(maxChars: maxChars);
 
   static Future<void> remember(String fact) async {
     final f = fact.trim();

@@ -8,8 +8,10 @@ import 'audit.dart';
 import 'mission_engine.dart';
 import 'model_intel.dart';
 import 'native_bridge.dart';
+import 'sandbox.dart';
 import 'vision_data_page.dart';
 import 'vision_helper_tab.dart';
+import 'vision_multimodal_tab.dart';
 import 'vision_ui.dart';
 
 // The Vision Centre: missions, measured models, memory, jobs, audit, profile and the laptop.
@@ -21,7 +23,7 @@ class VisionCenterPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 7,
+      length: 8,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Vision Centre'),
@@ -33,6 +35,7 @@ class VisionCenterPage extends StatelessWidget {
             Tab(text: 'Audit'),
             Tab(text: 'Profile'),
             Tab(text: 'Laptop'),
+            Tab(text: 'Voice & images'),
           ]),
         ),
         body: const TabBarView(children: [
@@ -43,6 +46,7 @@ class VisionCenterPage extends StatelessWidget {
           AuditTab(),
           ProfileTab(),
           LaptopTab(),
+          MultimodalTab(),
         ]),
       ),
     );
@@ -81,6 +85,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   final selected = <String>{'JARVIS', 'FRIDAY'};
   MissionEngine? engine;
   MissionPlan? plan;
+  MissionSnapshot? saved;
   String? error;
   String status = '';
   bool planning = false;
@@ -90,9 +95,49 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   bool get wantKeepAlive => true;
 
   @override
+  void initState() {
+    super.initState();
+    _loadSaved();
+  }
+
+  Future<void> _loadSaved() async {
+    final snap = await MissionStore.load();
+    if (mounted) setState(() => saved = snap);
+  }
+
+  @override
   void dispose() {
     goalCtl.dispose();
     super.dispose();
+  }
+
+  // One place builds the engine, so a resumed mission behaves exactly like a fresh one.
+  MissionEngine _buildEngine() => MissionEngine(
+        workers: selected.toList(),
+        maxConcurrent: 2,
+        execute: (task, missionGoal, worker) async {
+          try {
+            final text = await _ask(worker, 'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n$_reportContract');
+            final report = WorkerReport.parse(text);
+            if (!report.complete) return TaskRun.failed('the report did not use the eight headings', worker: worker);
+            final tests = TestReport.parse(text);
+            if (tests.failed > 0) {
+              return TaskRun.failed('failing tests: ${tests.failures.take(3).join(' | ')}', worker: worker);
+            }
+            return TaskRun.ok(text, worker: worker);
+          } catch (err) {
+            return TaskRun.failed('$err', worker: worker);
+          }
+        },
+      )..onChange = (e) {
+        if (mounted) setState(() {});
+        unawaited(MissionStore.save(e.snapshot()));
+      };
+
+  Future<void> _waitFor(MissionEngine e) async {
+    while (mounted && e.busy) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
   }
 
   Future<String> _ask(String agent, String message) async {
@@ -163,25 +208,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     final p = plan;
     if (p == null || running) return;
     final goal = goalCtl.text.trim();
-    final e = MissionEngine(
-      workers: selected.toList(),
-      maxConcurrent: 2,
-      execute: (task, missionGoal, worker) async {
-        try {
-          final text = await _ask(worker, 'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n$_reportContract');
-          final report = WorkerReport.parse(text);
-          if (!report.complete) return TaskRun.failed('the report did not use the eight headings', worker: worker);
-          if (report.testResults.trim().toLowerCase().startsWith('fail')) {
-            return TaskRun.failed('the worker reported a failing test: ${report.testResults}', worker: worker);
-          }
-          return TaskRun.ok(text, worker: worker);
-        } catch (err) {
-          return TaskRun.failed('$err', worker: worker);
-        }
-      },
-    )..onChange = (_) {
-        if (mounted) setState(() {});
-      };
+    final e = _buildEngine();
     setState(() {
       engine = e;
       running = true;
@@ -190,15 +217,51 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     });
     try {
       await e.start(goal, p.tasks);
-      while (mounted && e.busy) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-      }
+      await _waitFor(e);
       if (mounted) setState(() => status = 'Mission finished: ${e.summary().text}');
+      await MissionStore.clear();
+      if (mounted) setState(() => saved = null);
     } catch (err) {
       if (mounted) setState(() => error = 'Mission stopped: $err');
     } finally {
       if (mounted) setState(() => running = false);
     }
+  }
+
+  Future<void> _resume() async {
+    final snap = saved;
+    if (snap == null || running) return;
+    final e = _buildEngine();
+    setState(() {
+      engine = e;
+      running = true;
+      error = null;
+      status = 'Resuming ${snap.goal}…';
+      goalCtl.text = snap.goal;
+    });
+    try {
+      await e.resume(snap);
+      await _waitFor(e);
+      if (mounted) setState(() => status = 'Mission finished: ${e.summary().text}');
+      await MissionStore.clear();
+      if (mounted) setState(() => saved = null);
+    } catch (err) {
+      if (mounted) setState(() => error = 'Resume failed: $err');
+    } finally {
+      if (mounted) setState(() => running = false);
+    }
+  }
+
+  Future<void> _discardSaved() async {
+    await MissionStore.clear();
+    if (mounted) setState(() => saved = null);
+  }
+
+  String _taskLine(String report) {
+    final tests = TestReport.parse(report);
+    final claimed = WorkerReport.parse(report).section('test results');
+    if (tests.any) return tests.summary;
+    return claimed.isEmpty ? 'no test result reported' : claimed;
   }
 
   @override
@@ -248,6 +311,15 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ],
           ]),
+      if (saved != null && engine == null)
+        visionSection(context, 'Unfinished mission', note: 'Saved on this phone. Tasks that were running when the app stopped go back to the queue.', children: [
+          Text(saved!.goal),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, children: [
+            FilledButton.icon(onPressed: running ? null : _resume, icon: const Icon(Icons.play_arrow), label: const Text('Resume')),
+            TextButton(onPressed: _discardSaved, child: const Text('Discard')),
+          ]),
+        ]),
       if (plan != null)
         visionSection(context, 'Plan', note: plan!.note.isEmpty ? null : plan!.note, children: [
           for (final t in plan!.tasks)
@@ -286,7 +358,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
                   subtitle: Text(
                     t.state == TaskState.failed
                         ? (t.error.isEmpty ? 'failed' : t.error)
-                        : (t.report.isEmpty ? t.state.name : WorkerReport.parse(t.report).section('test results')),
+                        : (t.report.isEmpty ? t.state.name : _taskLine(t.report)),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),

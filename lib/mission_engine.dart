@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 // MISSION ENGINE: a real task graph instead of a one-shot task list.
 // Tasks have dependencies, five meaningful states, bounded parallel execution, retries,
 // reassignment to another worker, cancellation, failure recovery and persistent state.
@@ -583,4 +585,37 @@ class MissionPlan {
 bool missionFinished(List<MissionTask> tasks) {
   if (tasks.isEmpty) return false;
   return tasks.every((t) => const [TaskState.completed, TaskState.failed, TaskState.cancelled, TaskState.blocked].contains(t.state));
+}
+
+// A mission survives a restart. What is saved is the plan and the progress, nothing else: a task
+// that was running when the app died comes back as todo, so no work is silently counted as done.
+class MissionStore {
+  static const String key = 'vision_mission_v1';
+
+  static Future<void> save(MissionSnapshot snap) async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString(key, jsonEncode(snap.toJson()));
+    } catch (_) {}
+  }
+
+  static Future<MissionSnapshot?> load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final raw = p.getString(key);
+      if (raw == null || raw.isEmpty) return null;
+      final snap = MissionSnapshot.fromJson(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+      if (snap.tasks.isEmpty) return null;
+      return snap;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> clear() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove(key);
+    } catch (_) {}
+  }
 }

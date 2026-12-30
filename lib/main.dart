@@ -11,6 +11,8 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'audit.dart';
+import 'context_builder.dart';
+import 'memory_engine.dart';
 import 'voice.dart';
 import 'policy.dart';
 import 'package:http/http.dart' as http;
@@ -1001,6 +1003,24 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  // "remember that I ..." is an instruction, so it is saved straight away and confirmed.
+  // Anything else is left to the normal memory pass, which needs the owner's approval.
+  Future<void> _captureRemember(String userText) async {
+    final fact = ContextBuilder.rememberRequest(userText);
+    if (fact == null) return;
+    try {
+      final mem = MemoryEngine();
+      await mem.load();
+      final item = await mem.add(fact, approved: true, source: 'owner');
+      if (item == null) return;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Remembered: ${item.text}')));
+      }
+    } catch (_) {
+      // a memory that cannot be saved must not break the conversation
+    }
+  }
+
   Future<void> _reloadMemory() async {
     final p = await SharedPreferences.getInstance();
     if (!mounted) return;
@@ -1620,12 +1640,15 @@ class _ChatPageState extends State<ChatPage> {
         final base = p.url.replaceAll(RegExp(r'/+$'), '');
         final onDev = p.isOnDevice;
         final requestUri = Uri.parse('$base/chat/completions');
+        // Memories and the profile travel with every prompt. The on-device model gets a smaller
+        // slice: its context window is small, and a cut prompt is worse than a short one.
+        final knowNote = await ContextBuilder.block(maxChars: onDev ? 500 : ContextBuilder.defaultMaxChars, legacy: false);
         final requestBody = jsonEncode({
           'model': p.model,
           'stream': true,
           'max_tokens': onDev ? (maxTokens > 0 && maxTokens < 1024 ? maxTokens : 768) : (maxTokens > 0 ? maxTokens : 3000),
           'messages': [
-            {'role': 'system', 'content': onDev ? localSys + memoryNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + Connections.note() + playNote + memoryNote},
+            {'role': 'system', 'content': onDev ? localSys + memoryNote + knowNote : sys + (phoneTools && omniFrom(providers) != null ? phoneNote : '') + (autoMode ? autoNote : '') + (helperUrl.isNotEmpty && helperKey.isNotEmpty ? computerNote : '') + (fileTools ? fileNote : '') + (agentTools && omniFrom(providers) != null ? agentNote : '') + (webTools ? WebTools.note() : '') + (thinkFirst ? thinkNote : '') + Connections.note() + playNote + memoryNote + knowNote},
             ..._buildMessages(p, hist, um),
           ],
         });
@@ -1741,6 +1764,7 @@ class _ChatPageState extends State<ChatPage> {
     if (!reply.text.startsWith('Error')) _afterTools(reply, manual);
     if (manual && reply.text.isNotEmpty && !reply.text.startsWith('Error')) {
       _updateMemory(t, reply.text);
+      _captureRemember(t);
     }
   }
 
