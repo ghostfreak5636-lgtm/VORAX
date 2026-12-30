@@ -114,7 +114,7 @@ class AuditRedactor {
   // Strings are redacted with the shared redact() and cut to a readable length.
   static String value(Object? v) {
     if (v == null) return '';
-    var s = v is String ? v : jsonEncode(v is Map || v is List ? _map(v) : v.toString());
+    var s = v is String ? v : jsonEncode(v is Map || v is List ? _map(v) : v);
     s = redact(s);
     if (s.length > maxValueChars) s = '${s.substring(0, maxValueChars)}… (${s.length} chars)';
     return s;
@@ -130,14 +130,20 @@ class AuditRedactor {
     return {'value': v};
   }
 
-  // Parameters as one JSON string, safe to store and to show.
+  // Parameters as one JSON string, safe to store and to show. Numbers and booleans keep their
+  // type, so a port or a protocol reads as 2 and not as "2".
   static String params(Map<String, dynamic>? raw) {
     if (raw == null || raw.isEmpty) return '{}';
-    final out = <String, String>{};
+    final out = <String, dynamic>{};
     raw.forEach((k, v) {
-      out[k] = looksSecret(k) ? '[hidden]' : value(v);
+      out[k] = looksSecret(k) ? '[hidden]' : _typed(v);
     });
     return jsonEncode(out);
+  }
+
+  static dynamic _typed(Object? v) {
+    if (v is num || v is bool) return v;
+    return value(v);
   }
 }
 

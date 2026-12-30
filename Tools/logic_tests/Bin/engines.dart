@@ -10,6 +10,7 @@ import 'personalization_test.dart' as personal;
 import 'multimodal_test.dart' as multimodal;
 import 'context_test.dart' as context;
 import 'sandbox_runner_test.dart' as sandboxRunner;
+import 'agent_test.dart' as agent;
 import 'distill_test.dart' as distill;
 import 'store_test.dart' as stores;
 
@@ -28,6 +29,7 @@ Future<void> main() async {
   await multimodal.run(h);
   await context.run(h);
   await sandboxRunner.run(h);
+  await agent.run(h);
   await distill.run(h);
   await stores.run(h);
   h.report();

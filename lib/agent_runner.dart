@@ -1,7 +1,6 @@
-import 'dart:convert';
+import 'dart:async';
 
-import 'package:http/http.dart' as http;
-
+import 'agent_transport.dart';
 import 'audit.dart';
 import 'context_builder.dart';
 import 'vision_ui.dart';
@@ -9,7 +8,7 @@ import 'vision_ui.dart';
 // ONE WAY TO ASK AN AGENT.
 // Missions, the sandbox repair round and scheduled jobs all go through here, so every agent
 // sees the same picture of the owner, and every call lands in the audit log with its duration.
-// Before this existed each screen built its own request and none of them carried the memories.
+// The request itself lives in agent_transport.dart, which is pure Dart and tested.
 
 class AgentRunner {
   static const int memoryChars = 800;
@@ -32,21 +31,13 @@ class AgentRunner {
         final known = await ContextBuilder.block(maxChars: memoryChars, legacy: false);
         if (known.isNotEmpty) text = '$message$known';
       }
-      final res = await http
-          .post(
-            Uri.parse('${ep.base}/agents/${agent.toLowerCase()}/chat/completions'),
-            headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${ep.key}'},
-            body: jsonEncode({
-              'messages': [
-                {'role': 'user', 'content': text}
-              ]
-            }),
-          )
-          .timeout(timeout);
-      if (res.statusCode != 200) throw 'the agent answered ${res.statusCode}';
-      final j = jsonDecode(utf8.decode(res.bodyBytes));
-      final reply = (j['choices'][0]['message']['content'] ?? '').toString();
-      if (reply.trim().isEmpty) throw 'the agent answered with nothing';
+      final reply = await AgentTransport.send(
+        base: Uri.parse(ep.base),
+        key: ep.key,
+        agent: agent,
+        text: text,
+        timeout: timeout,
+      );
       await audit.record(
         kind: AuditKind.agent,
         actor: agent,

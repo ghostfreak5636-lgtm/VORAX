@@ -197,7 +197,7 @@ Future<String> runPhone(Omni o, Map<String, dynamic> call) async {
 // ---------------------------------------------------------------- team of AIs (agents behind OMNILINK)
 const agentNote = '\n\nYou are Vision, the hub of the user\'s team of AIs: JARVIS (general assistant, makes pictures), FRIDAY (finance), ULTRON (defense and security, Hacker News) and any others the user adds. You are connected to them through OMNILINK. To act, put a fenced block in your reply exactly like this:\n'
     '```agent\n{"action":"recall","agent":"jarvis"}\n```\n'
-    'Actions: list (see which agents exist), recall {"agent":"jarvis"} (read what that AI remembers: its recent conversations, including its own app), ask {"agent":"ultron","message":"..."} (send it a question; it answers in its own voice). '
+    'Actions: list (see which agents exist), recall {"agent":"jarvis"} (ask that AI what it remembers from your recent work), ask {"agent":"ultron","message":"..."} (send it a question; it answers in its own voice). '
     'Use at most three actions per reply, then wait for the [agent results] message and answer the user from it. '
     'Use them whenever the user asks about the team, an agent, what an AI has been doing or remembers, or wants something from one of them. '
     'Never invent what an agent said or remembers: if a result is empty or an error, say so.';
@@ -229,29 +229,41 @@ Future<String> runAgent(Omni o, Map<String, dynamic> call) async {
     }
     if (act == 'recall') {
       if (a.isEmpty) return 'error: which agent?';
-      final r = await http.get(Uri.parse('${o.base}/agents/$a/recall'), headers: h).timeout(const Duration(seconds: 20));
+      // OMNILINK keeps each agent's memory but exposes no route that reads it back, so this asks
+      // the agent itself rather than requesting a path that does not exist.
+      final r = await http
+          .post(
+            Uri.parse('${o.base}/chat/completions'),
+            headers: h,
+            body: jsonEncode({
+              'model': a,
+              'messages': [
+                {'role': 'user', 'content': 'In three short lines, what do you remember from our recent work? Facts only, no greeting.'},
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 100));
       if (r.statusCode != 200) return 'error ${r.statusCode} (does that agent exist? try list)';
       final j = jsonDecode(utf8.decode(r.bodyBytes));
-      final lines = ((j['lines'] ?? []) as List).map((e) => e.toString()).toList();
-      if (lines.isEmpty) return 'nothing remembered yet (or its own app is not running)';
-      final s = lines.join('\n');
-      return s.length > 3500 ? s.substring(s.length - 3500) : s;
+      final c = (j['choices'][0]['message']['content'] ?? '').toString();
+      return c.trim().isEmpty ? 'that agent remembers nothing it can put into words yet' : c;
     }
     if (act == 'ask') {
       final msg = (call['message'] ?? '').toString().trim();
       if (a.isEmpty || msg.isEmpty) return 'error: an agent and a message are needed';
       final r = await http
           .post(
-            Uri.parse('${o.base}/agents/$a/chat/completions'),
+            Uri.parse('${o.base}/chat/completions'),
             headers: h,
             body: jsonEncode({
+              'model': a,
               'messages': [
                 {'role': 'user', 'content': msg},
               ],
             }),
           )
           .timeout(const Duration(seconds: 100));
-      if (r.statusCode != 200) return 'error ${r.statusCode} (does that agent exist? try list)';
+      if (r.statusCode != 200) return 'error ${r.statusCode} at /chat/completions (does that agent exist? try list)';
       final j = jsonDecode(utf8.decode(r.bodyBytes));
       final c = (j['choices'][0]['message']['content'] ?? '').toString();
       return c.length > 3000 ? c.substring(0, 3000) : c;
