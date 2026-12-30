@@ -84,11 +84,112 @@ FAILS = {}     # ip -> list of timestamps
 SESSIONS = {}  # session_id -> {agent, cursor_id, created, last_seen, active}
 SESSION_LOCK = threading.Lock()
 MAX_SESSIONS = 8
+# A session that nobody uses is closed, and its waiting requests are denied (never run).
+SESSION_IDLE_SECONDS = 900
+STARTED = time.time()
+
+# Code that the owner approves runs in this folder, with a timeout. It is not a security
+# sandbox: the program runs as your Windows user, so only approve code you are willing to run.
+CODE_DIR_NAME = "sandbox"
+MAX_CODE_SECONDS = 20
+MAX_CODE_OUTPUT = 4000
 
 
-def session_public(sid, s):
+def session_public(sid, s, waiting=0):
+    """Session view for the phone. The waiting count is passed in so this never takes LOCK while
+    SESSION_LOCK is held (that lock order would deadlock against sweep())."""
+    now = time.time()
     return {"session_id": sid, "agent": s["agent"], "cursor_id": s["cursor_id"],
-            "status": "active" if s["active"] else "closed", "created": s["created"]}
+            "status": "active" if s["active"] else "closed", "created": s["created"],
+            "last_seen": s["last_seen"], "idle_seconds": int(now - s["last_seen"]),
+            "age_seconds": int(now - s["created"]), "pending_requests": waiting,
+            "expires_in_seconds": max(0, int(SESSION_IDLE_SECONDS - (now - s["last_seen"]))) if s["active"] else 0}
+
+
+def expire_sessions():
+    """Close idle sessions and deny anything still waiting for them."""
+    now = time.time()
+    closed = []
+    with SESSION_LOCK:
+        for sid, s in SESSIONS.items():
+            if s["active"] and now - s["last_seen"] > SESSION_IDLE_SECONDS:
+                s["active"] = False
+                closed.append(sid)
+    if not closed:
+        return
+    with LOCK:
+        for r in REQUESTS.values():
+            if r.get("session_id") in closed and r["status"] == "pending":
+                r["status"] = "denied"
+                r["result"] = {"error": "session expired before the owner approved it"}
+
+
+def _memory_report():
+    """Real memory numbers where the platform gives them, None where it does not."""
+    try:
+        import psutil  # optional
+        vm = psutil.virtual_memory()
+        return {"total_mb": vm.total // 1048576, "available_mb": vm.available // 1048576, "source": "psutil"}
+    except Exception:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            info = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    parts = line.split(":")
+                    if len(parts) == 2:
+                        info[parts[0].strip()] = parts[1].strip()
+            total = int(info["MemTotal"].split()[0]) // 1024
+            avail = int(info.get("MemAvailable", "0 kB").split()[0]) // 1024
+            return {"total_mb": total, "available_mb": avail, "source": "procfs"}
+        except Exception:
+            return None
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = MEMORYSTATUSEX()
+            status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return {"total_mb": status.ullTotalPhys // 1048576,
+                        "available_mb": status.ullAvailPhys // 1048576, "source": "win32"}
+        except Exception:
+            return None
+    return None
+
+
+def resource_report():
+    """What this machine really reports. Unknown values stay None; nothing is guessed."""
+    out = {"platform": sys.platform, "python": sys.version.split()[0], "cpu_count": os.cpu_count(),
+           "uptime_seconds": int(time.time() - STARTED), "server_time": int(time.time())}
+    try:
+        out["load_avg"] = [round(x, 2) for x in os.getloadavg()]
+    except Exception:
+        out["load_avg"] = None
+    try:
+        import shutil
+        base = WORK if os.path.isdir(WORK) else os.path.expanduser("~")
+        du = shutil.disk_usage(base)
+        out["disk"] = {"path": base, "total_mb": du.total // 1048576, "free_mb": du.free // 1048576}
+    except Exception:
+        out["disk"] = None
+    out["memory"] = _memory_report()
+    with LOCK:
+        out["pending_requests"] = sum(1 for r in REQUESTS.values() if r["status"] == "pending")
+    with SESSION_LOCK:
+        out["active_sessions"] = sum(1 for s in SESSIONS.values() if s["active"])
+    out["limits"] = {"max_sessions": MAX_SESSIONS, "max_pending": MAX_PENDING,
+                     "request_expiry_seconds": EXPIRE_SECONDS, "session_idle_seconds": SESSION_IDLE_SECONDS,
+                     "code_timeout_seconds": MAX_CODE_SECONDS}
+    return out
 
 
 def session_for_request(rid):
@@ -129,11 +230,12 @@ ALLOW_TAILSCALE = False
 POLICY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "helper_policy.json")
 POLICY = {
     "remote_types": ["screenshot", "click", "open"],  # allowed when the request comes over Tailscale
-    "home_types": ["screenshot", "click", "type", "key", "open", "run", "write_file", "write_files", "read_file", "list_files", "open_file", "install_rojo", "rojo_build"],
+    "home_types": ["screenshot", "click", "type", "key", "open", "run", "write_file", "write_files", "read_file", "list_files", "open_file", "install_rojo", "rojo_build", "run_code"],
     "block_keys": ["delete", "del"],
 }
-POLICY_VERSION = 2
+POLICY_VERSION = 3
 NEW_IN_V2 = ["write_file", "write_files", "read_file", "list_files", "open_file", "install_rojo", "rojo_build"]
+NEW_IN_V3 = ["run_code"]
 
 
 def load_policy():
@@ -153,7 +255,7 @@ def load_policy():
                 POLICY[k] = [x.lower() for x in d[k]]
         if not isinstance(d.get("version"), int) or d["version"] < POLICY_VERSION:
             # an older rules file: switch on the new file actions once, then the owner's own edits stay as they are
-            for t in NEW_IN_V2:
+            for t in NEW_IN_V2 + NEW_IN_V3:
                 if t not in POLICY["home_types"]:
                     POLICY["home_types"].append(t)
             out = dict(POLICY)
@@ -226,6 +328,9 @@ def describe(a):
         return "Download Rojo (open-source Roblox tool, from its official GitHub page) into VisionWork/tools"
     if t == "rojo_build":
         return "Build Roblox place " + str(a.get("out", "")) + " from " + str(a.get("project", ""))
+    if t == "run_code":
+        return "Run the Python file %s on this laptop (%d characters, up to %ds)" % (
+            a.get("path", ""), len(str(a.get("content", ""))), MAX_CODE_SECONDS)
     return "Unknown action"
 
 
@@ -318,6 +423,20 @@ def validate(a):
             return "project and out must be relative paths inside VisionWork"
         if not str(a.get("out")).lower().endswith((".rbxl", ".rbxlx")):
             return "out must end with .rbxl or .rbxlx"
+        return None
+    if t == "run_code":
+        fp = safe_path(a.get("path"))
+        if not fp:
+            return "path must be a relative path inside the VisionWork folder"
+        if not fp.lower().endswith(".py"):
+            return "only Python files (.py) can be run"
+        c = a.get("content")
+        if c is not None:
+            if not isinstance(c, str) or len(c) > MAX_FILE:
+                return "content must be text up to %d characters" % MAX_FILE
+            return None
+        if not os.path.exists(fp):
+            return "that file is not in the VisionWork folder yet; send its content too"
         return None
     return "unknown action type"
 
@@ -435,6 +554,26 @@ def do_action(a):
             return {"error": "Rojo is not installed yet. Use install_rojo first."}
         r = subprocess.run([exe, "build", a["project"], "-o", a["out"]], cwd=WORK, capture_output=True, text=True, timeout=90)
         return {"exit_code": r.returncode, "output": ((r.stdout or "") + (r.stderr or ""))[:MAX_OUTPUT]}
+    if t == "run_code":
+        fp = safe_path(a["path"])
+        content = a.get("content")
+        if isinstance(content, str):
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            with open(fp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(content)
+        if not os.path.exists(fp):
+            return {"error": "that file is not in the VisionWork folder"}
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
+        started = time.time()
+        try:
+            r = subprocess.run([sys.executable, "-I", "-B", fp], cwd=os.path.dirname(fp),
+                                capture_output=True, text=True, timeout=MAX_CODE_SECONDS, env=env)
+        except subprocess.TimeoutExpired:
+            return {"error": "the program was still running after %ds and was stopped" % MAX_CODE_SECONDS,
+                    "timed_out": True, "seconds": round(time.time() - started, 2)}
+        out = (r.stdout or "") + (r.stderr or "")
+        return {"exit_code": r.returncode, "output": out[:MAX_CODE_OUTPUT],
+                "truncated": len(out) > MAX_CODE_OUTPUT, "seconds": round(time.time() - started, 2)}
     raise ValueError("unknown action")
 
 
@@ -457,6 +596,8 @@ def execute(rid):
 
 
 def sweep():
+    """Expire old requests. Callers hold LOCK; sessions are expired separately by
+    expire_sessions() so the two locks are never taken in opposite orders."""
     now = time.time()
     for rid in list(REQUESTS):
         r = REQUESTS[rid]
@@ -527,6 +668,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _drain(self):
+        """Read and drop a request body this route does not need. An unread body makes the socket
+        close with data still pending, and the phone can lose the reply to a TCP reset."""
+        try:
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if 0 < n <= 20000:
+                self.rfile.read(n)
+        except Exception:
+            pass
+
     def _guard(self):
         ip = self.client_address[0]
         if not is_private(ip):
@@ -565,6 +716,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._normalise_protocol_path():
             return
+        expire_sessions()
         with LOCK:
             sweep()
         if self.path == "/ping":
@@ -576,10 +728,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "ok": True, "name": "vision-helper", "protocol": 1,
                 "protocol_name": "vision-helper/1", "protocol_version": 1, "platform": sys.platform,
-                "features": ["session_scoped_requests", "virtual_cursor_ids", "owner_approval", "shared_physical_desktop"],
-                "limitations": ["one physical Windows desktop", "mouse and keyboard actions are serialized", "no isolated VM/RDP desktop sessions"]
+                "features": ["session_scoped_requests", "virtual_cursor_ids", "owner_approval", "shared_physical_desktop",
+                             "session_expiry", "file_operations", "controlled_code_execution", "resource_report"],
+                "limitations": ["one physical Windows desktop", "mouse and keyboard actions are serialized",
+                                "no isolated VM/RDP desktop sessions",
+                                "run_code is not a security sandbox: approved code runs as your Windows user"]
             })
+        if self.path == "/resources":
+            return self._send(200, resource_report())
+        if self.path == "/sessions":
+            with LOCK:
+                waiting = {}
+                for r in REQUESTS.values():
+                    if r["status"] == "pending" and r.get("session_id"):
+                        waiting[r["session_id"]] = waiting.get(r["session_id"], 0) + 1
+            with SESSION_LOCK:
+                items = [session_public(sid, s, waiting.get(sid, 0)) for sid, s in SESSIONS.items() if s["active"]]
+            return self._send(200, {"ok": True, "sessions": items, "max_sessions": MAX_SESSIONS})
         parts = self.path.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "sessions":
+            sid = parts[1]
+            with LOCK:
+                waiting = sum(1 for r in REQUESTS.values() if r.get("session_id") == sid and r["status"] == "pending")
+            with SESSION_LOCK:
+                session = SESSIONS.get(sid)
+            if not session:
+                return self._send(404, {"error": "unknown session"})
+            return self._send(200, {"ok": True, "session": session_public(sid, session, waiting),
+                                    "resources": resource_report()})
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] == "result":
             sid, rid = parts[1], parts[3]
             with SESSION_LOCK:
@@ -612,6 +788,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._normalise_protocol_path():
             return
+        expire_sessions()
         if self.path == "/sessions":
             try:
                 n = int(self.headers.get("Content-Length", "0"))
@@ -655,7 +832,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 4 and parts[0] == "sessions" and parts[2] in ("approve", "deny"):
             sid, verb, rid = parts[1], parts[2], parts[3]
-            with SESSION_LOCK: s = SESSIONS.get(sid)
+            self._drain()
+            with SESSION_LOCK:
+                s = SESSIONS.get(sid)
+                if s: s["last_seen"] = time.time()
             if not s or not s["active"]: return self._send(404, {"error": "unknown or closed session"})
             with LOCK:
                 sweep()
@@ -693,6 +873,7 @@ class Handler(BaseHTTPRequestHandler):
             pre = "/" + verb + "/"
             if self.path.startswith(pre):
                 rid = self.path[len(pre):]
+                self._drain()
                 with LOCK:
                     sweep()
                     r = REQUESTS.get(rid)
@@ -707,6 +888,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def do_DELETE(self):
+        self._drain()
         if not self._guard(): return
         if not self._normalise_protocol_path(): return
         parts = self.path.strip("/").split("/")
@@ -727,15 +909,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global KEY
+    global KEY, ALLOW_TAILSCALE, SESSION_IDLE_SECONDS
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="")
     ap.add_argument("--port", type=int, default=PORT)
     ap.add_argument("--tailscale", action="store_true", help="also accept your Tailscale devices (use from anywhere)")
     ap.add_argument("--keep-awake", action="store_true", help="stop Windows going to sleep while the helper runs")
+    ap.add_argument("--session-idle-seconds", type=int, default=SESSION_IDLE_SECONDS,
+                    help="close an agent session after this many idle seconds (default %(default)s)")
     args = ap.parse_args()
-    global ALLOW_TAILSCALE
     ALLOW_TAILSCALE = args.tailscale
+    SESSION_IDLE_SECONDS = max(1, args.session_idle_seconds)
     load_policy()
     if args.keep_awake and sys.platform.startswith("win"):
         try:

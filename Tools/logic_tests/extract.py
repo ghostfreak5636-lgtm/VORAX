@@ -11,6 +11,12 @@ wr("grounding.dart", rd("grounding.dart"))
 wr("provider_retry.dart", rd("provider_retry.dart"))
 for name in ("safety.dart", "lessons.dart", "learning.dart", "metrics.dart"):
     wr(name, rd(name))
+# Engine modules: pure Dart (no Flutter, no plugins), so the real code runs in these tests.
+for name in ("mission_engine.dart", "model_intel.dart", "memory_engine.dart", "audit.dart",
+             "sandbox.dart", "schedule_engine.dart", "personalization.dart", "multimodal.dart",
+             "helper_client.dart"):
+    if os.path.exists(os.path.join(lib, name)):
+        wr(name, rd(name))
 rd_ = rd("repo_doctor.dart")
 wr("doc_logic.dart", "import 'dart:convert';\n\n" + rd_[rd_.index("class _Known {"):rd_.index("class _DEdit {")])
 w = rd("web_tools.dart")

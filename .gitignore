@@ -3,3 +3,9 @@ signing/
 *.jks
 *.keystore
 key.properties
+
+# Build and test artifacts
+.dart_tool/
+__pycache__/
+pubspec.lock
+Tools/logic_tests/lib/

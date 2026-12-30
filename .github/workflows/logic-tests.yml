@@ -27,6 +27,11 @@ jobs:
         run: |
           dart pub get
           dart run Bin/main.dart
+      # The engine tests also run the generated sandbox pages: node for JavaScript and
+      # python3 for the Python harness, so a multi-file program is really executed.
+      - name: Run engine tests (missions, models, memory, audit, sandbox, jobs, profile, helper)
+        working-directory: Tools/logic_tests
+        run: dart run Bin/engines.dart
       - name: Lessons engine tests
         run: python3 -m unittest discover -s Tools -p "test_*.py"
       - name: Validate learned lessons

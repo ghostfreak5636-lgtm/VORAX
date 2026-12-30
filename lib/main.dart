@@ -10,6 +10,7 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'audit.dart';
 import 'voice.dart';
 import 'policy.dart';
 import 'package:http/http.dart' as http;
@@ -21,6 +22,7 @@ import 'native_bridge.dart';
 import 'call_page.dart';
 import 'local_models_page.dart';
 import 'smart_routing_page.dart';
+import 'vision_center_page.dart';
 import 'playground_page.dart';
 import 'stick_page.dart';
 import 'game_page.dart';
@@ -684,6 +686,45 @@ class _ChatPageState extends State<ChatPage> {
   bool follow = true, showDown = false, animating = false;
   bool phoneTools = false, bubbleOn = false, fileTools = false, agentTools = true, webTools = true;
   int phoneDepth = 0, fileDepth = 0, agentDepth = 0, toolDepth = 0, compDepth = 0;
+  AuditLog? _auditLog;
+
+  // One audit log for every action Vision takes. Loaded once, written after each action.
+  Future<void> _audit(AuditKind kind, String actor, String action,
+      {Map<String, dynamic>? params, String approval = 'not_required', String result = 'ok', String error = '', int durationMs = 0}) async {
+    try {
+      final log = _auditLog ?? AuditLog();
+      if (_auditLog == null) {
+        await log.load();
+        _auditLog = log;
+      }
+      await log.record(kind: kind, actor: actor, action: action, params: params, approval: approval, result: result, error: error, durationMs: durationMs);
+    } catch (_) {
+      // An audit failure must never stop the user's work.
+    }
+  }
+
+  AuditKind _auditKindFor(String action) {
+    switch (action) {
+      case 'web_search':
+        return AuditKind.webSearch;
+      case 'web_read':
+      case 'notes_search':
+        return AuditKind.webRead;
+      case 'run_code':
+        return AuditKind.codeRun;
+      case 'learn_save':
+      case 'learn_list':
+        return AuditKind.learning;
+      case 'repo_diagnose':
+      case 'repo_fix':
+      case 'repo_check':
+        return AuditKind.repoOp;
+      case 'schedule':
+        return AuditKind.scheduled;
+      default:
+        return AuditKind.other;
+    }
+  }
   bool autoMode = false, thinkFirst = false;
   String lastAsk = '';
   bool phoneFinal = false, toolFinal = false;
@@ -2026,6 +2067,8 @@ class _ChatPageState extends State<ChatPage> {
     });
     compDepth++;
     Policy.I.log('computer', type, short, r['error'] != null ? 'failed' : (v == Policy.ask ? 'approved' : 'auto'));
+    await _audit(AuditKind.desktop, 'vision', type.isEmpty ? 'computer' : type,
+        params: act, approval: v == Policy.ask ? 'approved' : 'auto', result: r['error'] != null ? 'error' : 'ok', error: (r['error'] ?? '').toString());
     String text;
     if (r['error'] != null) {
       text = 'ACTION FAILED, nothing was done. Reason: ${r['error']}\nDo not say it worked. Tell the user plainly what failed, then fix it or try another way.';
@@ -2135,6 +2178,20 @@ class _ChatPageState extends State<ChatPage> {
       } else {
         r = 'unknown action';
       }
+      await _audit(
+        _auditKindFor(a),
+        'vision',
+        a.isEmpty ? 'tool' : a,
+        params: {
+          if (c['query'] != null) 'query': c['query'],
+          if (c['url'] != null) 'url': c['url'],
+          if (c['lang'] != null) 'lang': c['lang'],
+          if (c['code'] != null) 'code': c['code'],
+          if (c['source'] != null) 'source': c['source'],
+        },
+        result: r.startsWith('error') ? 'error' : 'ok',
+        error: r.startsWith('error') ? r : '',
+      );
       lines.add('$a: $r');
     }
     final rest = reply.text.replaceAll(WebTools.rx, '').trim();
@@ -2996,6 +3053,9 @@ class _ChatPageState extends State<ChatPage> {
                 case 'smart':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const SmartRoutingPage()));
                   break;
+                case 'vision':
+                  Navigator.push(context, MaterialPageRoute(builder: (_) => const VisionCenterPage()));
+                  break;
                 case 'memory':
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const LibraryPage())).then((_) => _reloadMemory());
                   break;
@@ -3028,6 +3088,7 @@ class _ChatPageState extends State<ChatPage> {
               PopupMenuItem(value: 'upgrade', child: ListTile(leading: Icon(Icons.system_update), title: Text('Upgrade Vision (self-upgrade)'))),
               PopupMenuItem(value: 'sim', child: ListTile(leading: Icon(Icons.science), title: Text('Simulation Room'))),
               PopupMenuItem(value: 'smart', child: ListTile(leading: Icon(Icons.alt_route), title: Text('Smart routing'))),
+              PopupMenuItem(value: 'vision', child: ListTile(leading: Icon(Icons.hub_outlined), title: Text('Vision Centre (missions, memory, jobs)'))),
               PopupMenuItem(value: 'providers', child: ListTile(leading: Icon(Icons.dns_outlined), title: Text('Providers'))),
               PopupMenuItem(value: 'memory', child: ListTile(leading: Icon(Icons.psychology_outlined), title: Text('Memory and Files'))),
               PopupMenuItem(value: 'phone', child: ListTile(leading: Icon(Icons.bubble_chart), title: Text('Phone tools and bubble'))),

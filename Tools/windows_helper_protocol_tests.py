@@ -249,6 +249,123 @@ class HelperProtocolTests(unittest.TestCase):
             self.helper.REQUESTS.pop("protocol-test-b", None)
 
 
+    # ---------------------------------------------------------------- desktop sessions (phase 8)
+    def test_capabilities_advertise_new_features(self):
+        status, _, data = self.get_json("/capabilities")
+        self.assertEqual(status, 200)
+        for feature in ("session_scoped_requests", "owner_approval", "session_expiry",
+                        "file_operations", "controlled_code_execution", "resource_report"):
+            self.assertIn(feature, data.get("features", []), feature)
+        self.assertTrue(any("not a security sandbox" in x for x in data.get("limitations", [])))
+
+    def test_resources_are_measured_not_invented(self):
+        status, _, data = self.get_json("/resources")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(data.get("cpu_count") or 0, 1)
+        self.assertIn("disk", data)
+        self.assertIn("limits", data)
+        self.assertEqual(data["limits"]["code_timeout_seconds"], self.helper.MAX_CODE_SECONDS)
+        # memory is either real numbers or an honest null
+        memory = data.get("memory")
+        self.assertTrue(memory is None or ("total_mb" in memory and memory["total_mb"] > 0))
+
+    def test_sessions_are_listed_and_described(self):
+        status, _, raw = request(self.base, "/sessions", self.helper.KEY, method="POST", body={"agent": "list-test"})
+        self.assertEqual(status, 200)
+        sid = json.loads(raw.decode("utf-8"))["session_id"]
+        try:
+            status, _, data = self.get_json("/sessions")
+            self.assertEqual(status, 200)
+            self.assertTrue(any(s["session_id"] == sid for s in data["sessions"]))
+            status, _, data = self.get_json("/sessions/" + sid)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["session"]["agent"], "list-test")
+            self.assertIn("resources", data)
+            self.assertIn("expires_in_seconds", data["session"])
+        finally:
+            request(self.base, "/sessions/" + sid, self.helper.KEY, method="DELETE")
+
+    def test_unknown_session_is_404_with_a_reason(self):
+        status, _, data = self.get_json("/sessions/deadbeaf")
+        self.assertEqual(status, 404)
+        self.assertIn("error", data)
+
+    def test_idle_session_is_closed_and_its_request_denied(self):
+        old = self.helper.SESSION_IDLE_SECONDS
+        try:
+            self.helper.SESSION_IDLE_SECONDS = 1
+            status, _, raw = request(self.base, "/sessions", self.helper.KEY, method="POST", body={"agent": "idle-test"})
+            sid = json.loads(raw.decode("utf-8"))["session_id"]
+            status, _, raw = request(self.base, "/sessions/" + sid + "/request", self.helper.KEY,
+                                     method="POST", body={"action": {"type": "list_files"}})
+            rid = json.loads(raw.decode("utf-8"))["id"]
+            time.sleep(1.3)
+            status, _, data = self.get_json("/sessions/" + sid + "/result/" + rid)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["status"], "denied")
+            status, _, data = self.get_json("/sessions/" + sid)
+            self.assertEqual(data["session"]["status"], "closed")
+        finally:
+            self.helper.SESSION_IDLE_SECONDS = old
+            self.helper.SESSIONS.pop(sid, None)
+            self.helper.REQUESTS.pop(rid, None)
+
+    def test_run_code_validation_refuses_escape_and_non_python(self):
+        bad = [
+            {"type": "run_code", "path": "../../evil.py"},
+            {"type": "run_code", "path": "/etc/passwd.py"},
+            {"type": "run_code", "path": "scipt.bat"},
+        ]
+        for action in bad:
+            self.assertTrue(self.helper.validate(action), action)
+
+    def test_run_code_runs_only_after_owner_approval(self):
+        status, _, raw = request(self.base, "/sessions", self.helper.KEY, method="POST", body={"agent": "code-test"})
+        sid = json.loads(raw.decode("utf-8"))["session_id"]
+        action = {"type": "run_code", "path": "sandbox/hello.py", "content": "print('hello from the laptop')"}
+        try:
+            status, _, raw = request(self.base, "/sessions/" + sid + "/request", self.helper.KEY, method="POST", body={"action": action})
+            self.assertEqual(status, 200)
+            rid = json.loads(raw.decode("utf-8"))["id"]
+            # nothing has run yet
+            status, _, data = self.get_json("/sessions/" + sid + "/result/" + rid)
+            self.assertEqual(data["status"], "pending")
+            status, _, _ = request(self.base, "/sessions/" + sid + "/approve/" + rid, self.helper.KEY, method="POST")
+            self.assertEqual(status, 200)
+            deadline = time.time() + 5
+            result = None
+            while time.time() < deadline:
+                status, _, data = self.get_json("/sessions/" + sid + "/result/" + rid)
+                result = data
+                if data.get("status") in ("done", "error"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(result.get("status"), "done", result)
+            self.assertIn("hello from the laptop", result["result"].get("output", ""))
+            self.assertEqual(result["result"].get("exit_code"), 0)
+        finally:
+            request(self.base, "/sessions/" + sid, self.helper.KEY, method="DELETE")
+            self.helper.REQUESTS.pop(rid, None)
+
+    def test_versioned_and_legacy_session_routes_both_work(self):
+        # the previous 404 problem came from routing that only matched one shape of path
+        for prefix in ("", "/v1"):
+            status, _, raw = request(self.base, prefix + "/sessions", self.helper.KEY, method="POST", body={"agent": "route-test"})
+            self.assertEqual(status, 200, prefix or "legacy")
+            sid = json.loads(raw.decode("utf-8"))["session_id"]
+            status, _, raw = request(self.base, prefix + "/sessions/" + sid + "/request", self.helper.KEY,
+                                     method="POST", body={"action": {"type": "list_files"}})
+            self.assertEqual(status, 200, prefix or "legacy")
+            rid = json.loads(raw.decode("utf-8"))["id"]
+            status, _, _ = request(self.base, prefix + "/sessions/" + sid + "/deny/" + rid, self.helper.KEY, method="POST")
+            self.assertEqual(status, 200, prefix or "legacy")
+            status, _, data = self.get_json(prefix + "/sessions/" + sid + "/result/" + rid)
+            self.assertEqual(data["status"], "denied")
+            status, _, _ = request(self.base, prefix + "/sessions/" + sid, self.helper.KEY, method="DELETE")
+            self.assertEqual(status, 200)
+            self.helper.REQUESTS.pop(rid, None)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--helper", required=True)

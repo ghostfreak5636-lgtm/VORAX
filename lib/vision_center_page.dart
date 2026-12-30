@@ -1,0 +1,459 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+
+import 'audit.dart';
+import 'mission_engine.dart';
+import 'model_intel.dart';
+import 'native_bridge.dart';
+import 'vision_data_page.dart';
+import 'vision_helper_tab.dart';
+import 'vision_ui.dart';
+
+// The Vision Centre: missions, measured models, memory, jobs, audit, profile and the laptop.
+// One place for the upgrades, so the chat screen stays as it was.
+
+class VisionCenterPage extends StatelessWidget {
+  const VisionCenterPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return DefaultTabController(
+      length: 7,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Vision Centre'),
+          bottom: const TabBar(isScrollable: true, tabs: [
+            Tab(text: 'Missions'),
+            Tab(text: 'Models'),
+            Tab(text: 'Memory'),
+            Tab(text: 'Jobs'),
+            Tab(text: 'Audit'),
+            Tab(text: 'Profile'),
+            Tab(text: 'Laptop'),
+          ]),
+        ),
+        body: const TabBarView(children: [
+          MissionTab(),
+          ModelsTab(),
+          MemoryTab(),
+          JobsTab(),
+          AuditTab(),
+          ProfileTab(),
+          LaptopTab(),
+        ]),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- missions
+
+const missionWorkers = ['JARVIS', 'FRIDAY', 'VODYANITSA', 'MARINER', 'ULTRON', 'EDITH'];
+
+const _plannerPrompt = '''You are the planner of a mission. Break the goal into 2 to 8 tasks that can run in order or in parallel.
+Every task must be doable by one agent with the tools it already has, and must say what "done" means.
+Reply with JSON only, no prose, in this shape:
+{"tasks":[{"id":"t1","title":"short name","task":"what the agent must do and how it proves it","agent":"JARVIS","depends_on":[]}]}
+"agent" must be one of the available agents. Use "depends_on" only when a task really needs the output of another.''';
+
+const _reportContract = '''Do the task and report back using exactly these eight headings, one per line. If a heading has nothing in it, write "none".
+Assigned task:
+Files inspected:
+Files modified:
+Actions performed:
+Tests executed:
+Test results:
+Errors encountered:
+Remaining work:
+Never claim a test or an edit you did not make.''';
+
+class MissionTab extends StatefulWidget {
+  const MissionTab({super.key});
+  @override
+  State<MissionTab> createState() => _MissionTabState();
+}
+
+class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMixin {
+  final goalCtl = TextEditingController();
+  final selected = <String>{'JARVIS', 'FRIDAY'};
+  MissionEngine? engine;
+  MissionPlan? plan;
+  String? error;
+  String status = '';
+  bool planning = false;
+  bool running = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    goalCtl.dispose();
+    super.dispose();
+  }
+
+  Future<String> _ask(String agent, String message) async {
+    final ep = await agentEndpoint();
+    if (ep == null) throw 'The background engine is not available.';
+    final started = DateTime.now();
+    final audit = AuditLog();
+    await audit.load();
+    try {
+      final r = await http
+          .post(Uri.parse('${ep.base}/agents/${agent.toLowerCase()}/chat/completions'),
+              headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${ep.key}'},
+              body: jsonEncode({
+                'messages': [
+                  {'role': 'user', 'content': message}
+                ]
+              }))
+          .timeout(const Duration(minutes: 4));
+      if (r.statusCode != 200) throw 'error ${r.statusCode}';
+      final j = jsonDecode(utf8.decode(r.bodyBytes));
+      final text = (j['choices'][0]['message']['content'] ?? '').toString();
+      await audit.record(kind: AuditKind.agent, actor: agent, action: 'mission_task', params: {'chars': text.length}, durationMs: DateTime.now().difference(started).inMilliseconds);
+      return text;
+    } catch (e) {
+      await audit.record(kind: AuditKind.agent, actor: agent, action: 'mission_task', result: 'error', error: '$e', durationMs: DateTime.now().difference(started).inMilliseconds);
+      rethrow;
+    }
+  }
+
+  Future<void> _makePlan() async {
+    final goal = goalCtl.text.trim();
+    if (goal.length < 8) {
+      setState(() => error = 'Write the goal in one clear sentence first.');
+      return;
+    }
+    if (selected.isEmpty) {
+      setState(() => error = 'Pick at least one agent.');
+      return;
+    }
+    setState(() {
+      planning = true;
+      error = null;
+      status = 'Planning with ${selected.first}…';
+      plan = null;
+      engine = null;
+    });
+    try {
+      final reply = await _ask(selected.first, '$_plannerPrompt\n\nAvailable agents: ${selected.join(', ')}.\n\nGoal: $goal');
+      final p = MissionPlan.parse(reply, workers: selected.toList(), maxTasks: 12);
+      if (!mounted) return;
+      setState(() {
+        plan = p;
+        status = 'Plan ready: ${p.tasks.length} task(s).${p.note.isEmpty ? '' : ' ${p.note}'}';
+        planning = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          error = 'Planning failed: $e';
+          planning = false;
+          status = '';
+        });
+      }
+    }
+  }
+
+  Future<void> _runPlan() async {
+    final p = plan;
+    if (p == null || running) return;
+    final goal = goalCtl.text.trim();
+    final e = MissionEngine(
+      workers: selected.toList(),
+      maxConcurrent: 2,
+      execute: (task, missionGoal, worker) async {
+        try {
+          final text = await _ask(worker, 'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n$_reportContract');
+          final report = WorkerReport.parse(text);
+          if (!report.complete) return TaskRun.failed('the report did not use the eight headings', worker: worker);
+          if (report.testResults.trim().toLowerCase().startsWith('fail')) {
+            return TaskRun.failed('the worker reported a failing test: ${report.testResults}', worker: worker);
+          }
+          return TaskRun.ok(text, worker: worker);
+        } catch (err) {
+          return TaskRun.failed('$err', worker: worker);
+        }
+      },
+    )..onChange = (_) {
+        if (mounted) setState(() {});
+      };
+    setState(() {
+      engine = e;
+      running = true;
+      error = null;
+      status = 'Running…';
+    });
+    try {
+      await e.start(goal, p.tasks);
+      while (mounted && e.busy) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (mounted) setState(() => status = 'Mission finished: ${e.summary().text}');
+    } catch (err) {
+      if (mounted) setState(() => error = 'Mission stopped: $err');
+    } finally {
+      if (mounted) setState(() => running = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final e = engine;
+    final summary = e?.summary();
+    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+      visionSection(context, 'New mission',
+          note: 'Vision plans the work, gives each task to an agent, and only accepts a task when the report shows real work.',
+          children: [
+            TextField(
+              controller: goalCtl,
+              minLines: 2,
+              maxLines: 4,
+              decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'What must be achieved? e.g. Make the release build pass and write down what was broken.'),
+            ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, runSpacing: 4, children: [
+              for (final w in missionWorkers)
+                FilterChip(
+                  label: Text(w),
+                  selected: selected.contains(w),
+                  onSelected: (v) => setState(() => v ? selected.add(w) : selected.remove(w)),
+                ),
+            ]),
+            const SizedBox(height: 6),
+            Row(children: [
+              FilledButton.icon(
+                onPressed: planning ? null : _makePlan,
+                icon: planning ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.account_tree_outlined),
+                label: const Text('Plan'),
+              ),
+              const SizedBox(width: 10),
+              FilledButton.tonalIcon(
+                onPressed: plan == null || running ? null : _runPlan,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Run'),
+              ),
+            ]),
+            if (status.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(status, style: Theme.of(context).textTheme.bodySmall),
+            ],
+            if (error != null) ...[
+              const SizedBox(height: 8),
+              Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
+          ]),
+      if (plan != null)
+        visionSection(context, 'Plan', note: plan!.note.isEmpty ? null : plan!.note, children: [
+          for (final t in plan!.tasks)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(radius: 12, child: Text(t.id.replaceAll('t', ''))),
+              title: Text(t.title),
+              subtitle: Text('${t.preferredWorker ?? 'any agent'}${t.deps.isEmpty ? '' : ' · after ${t.deps.join(', ')}'}\n${t.prompt}', maxLines: 3, overflow: TextOverflow.ellipsis),
+            ),
+        ]),
+      if (e != null && e.tasks.isNotEmpty)
+        visionSection(context, 'Mission progress',
+            note: summary == null ? null : summary.text,
+            children: [
+              for (final t in e.tasks)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    switch (t.state) {
+                      TaskState.completed => Icons.check_circle,
+                      TaskState.failed => Icons.error,
+                      TaskState.blocked => Icons.pause_circle,
+                      TaskState.running => Icons.sync,
+                      TaskState.cancelled => Icons.cancel,
+                      TaskState.todo => Icons.radio_button_unchecked,
+                    },
+                    color: switch (t.state) {
+                      TaskState.completed => Colors.green,
+                      TaskState.failed => Theme.of(context).colorScheme.error,
+                      _ => Theme.of(context).colorScheme.primary,
+                    },
+                  ),
+                  title: Text('${t.title} · ${t.worker ?? 'unassigned'}'),
+                  subtitle: Text(
+                    t.state == TaskState.failed
+                        ? (t.error.isEmpty ? 'failed' : t.error)
+                        : (t.report.isEmpty ? t.state.name : WorkerReport.parse(t.report).section('test results')),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ]),
+    ]);
+  }
+}
+
+// ---------------------------------------------------------------- models
+
+class ModelsTab extends StatefulWidget {
+  const ModelsTab({super.key});
+  @override
+  State<ModelsTab> createState() => _ModelsTabState();
+}
+
+class _ModelsTabState extends State<ModelsTab> with AutomaticKeepAliveClientMixin {
+  ModelIntel intel = ModelIntel();
+  List<String> models = [];
+  String? chosen;
+  String? error;
+  String status = '';
+  bool busy = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final gw = await Gateway.connect();
+      if (gw == null) throw 'The background engine is not available.';
+      final d = await gw.get('/admin/routes');
+      final list = ((d['models'] as List?) ?? const []).map((e) => e.toString()).toList();
+      final i = await ModelIntel.load();
+      if (!mounted) return;
+      setState(() {
+        models = list;
+        intel = i;
+        chosen = chosen ?? (list.isEmpty ? null : list.first);
+        error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => error = 'Cannot read the model list: $e');
+    }
+  }
+
+  Future<void> _benchmark() async {
+    final model = chosen;
+    if (model == null) return;
+    setState(() {
+      busy = true;
+      status = 'Testing $model with real calls…';
+      error = null;
+    });
+    try {
+      final gw = await Gateway.connect();
+      if (gw == null) throw 'The background engine is not available.';
+      final runner = ModelBenchmarker((m, task) async {
+        final r = await http
+            .post(Uri.parse('${gw.root}/v1/chat/completions'),
+                headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ${gw.apiKey}'},
+                body: jsonEncode({
+                  'model': m,
+                  'temperature': 0.2,
+                  'max_tokens': 400,
+                  'messages': [
+                    {'role': 'user', 'content': task.prompt}
+                  ]
+                }))
+            .timeout(const Duration(minutes: 3));
+        if (r.statusCode >= 400) throw 'error ${r.statusCode}';
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        final text = (j['choices'][0]['message']['content'] ?? '').toString();
+        final usage = (j['usage'] as Map?) ?? const {};
+        return (
+          text: text,
+          tokensIn: (usage['prompt_tokens'] as num?)?.toInt() ?? 0,
+          tokensOut: (usage['completion_tokens'] as num?)?.toInt() ?? 0,
+          memoryMb: null,
+        );
+      });
+      // A multimodal task is skipped for a model that has no vision, instead of counting it as a failure.
+      final tasks = BenchmarkTask.standard.where((t) => t.kind != TaskKind.multimodal).toList();
+      final outcomes = await runner.measure(model, tasks: tasks);
+      final audit = AuditLog();
+      await audit.load();
+      for (final o in outcomes) {
+        if (o.sample != null) intel.record(o.sample!);
+        await audit.record(
+          kind: AuditKind.learning,
+          actor: 'vision',
+          action: 'benchmark',
+          params: {'model': model, 'task': o.sample?.note ?? '', 'ok': o.ok},
+          result: o.ok ? 'ok' : 'error',
+          error: o.error,
+          durationMs: o.sample?.latencyMs ?? 0,
+        );
+      }
+      await intel.save();
+      final fails = outcomes.where((o) => !o.ok).length;
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        status = 'Tested $model: ${outcomes.length - fails} of ${outcomes.length} calls answered. Quality is only scored when someone grades the answers, so it stays empty here.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = 'Test failed: $e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return ListView(padding: const EdgeInsets.only(bottom: 24), children: [
+      visionSection(context, 'Measured, not guessed',
+          note: 'Vision remembers what each model actually did on this phone: speed, success, and quality only when a person graded the answer. A model with no runs is never picked as if it were tested.',
+          trailing: IconButton(icon: const Icon(Icons.refresh), onPressed: _load),
+          children: [
+            if (models.isEmpty) visionEmpty(context, 'No models are listed yet. Open Smart routing once the engine is running.'),
+            if (models.isNotEmpty)
+              DropdownButtonFormField<String>(
+                initialValue: chosen,
+                items: [for (final m in models) DropdownMenuItem(value: m, child: Text(m, overflow: TextOverflow.ellipsis))],
+                onChanged: (v) => setState(() => chosen = v),
+                decoration: const InputDecoration(labelText: 'Model', border: OutlineInputBorder()),
+              ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: busy || chosen == null ? null : _benchmark,
+              icon: busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.speed),
+              label: const Text('Run a real test'),
+            ),
+            if (status.isNotEmpty) ...[const SizedBox(height: 8), Text(status, style: Theme.of(context).textTheme.bodySmall)],
+            if (error != null) ...[const SizedBox(height: 8), Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error))],
+          ]),
+      visionSection(context, 'Best for each kind of work', children: [
+        for (final kind in TaskKind.values)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              SizedBox(width: 110, child: Text(kind.name, style: Theme.of(context).textTheme.bodySmall)),
+              Expanded(
+                child: Builder(builder: (c) {
+                  final pick = intel.pick(kind, among: models.isEmpty ? null : models);
+                  return Text(pick.ok ? '${pick.model} — ${pick.reason}' : pick.reason);
+                }),
+              ),
+            ]),
+          ),
+        const SizedBox(height: 6),
+        OutlinedButton(
+          onPressed: () => showVisionText(context, 'Model report', intel.report(models: models.isEmpty ? null : models)),
+          child: const Text('Show the full report'),
+        ),
+      ]),
+    ]);
+  }
+}

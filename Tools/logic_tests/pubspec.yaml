@@ -4,3 +4,4 @@ environment:
 dependencies:
   shared_preferences:
     path: Stubs/shared_preferences
+  http: ^1.2.0
