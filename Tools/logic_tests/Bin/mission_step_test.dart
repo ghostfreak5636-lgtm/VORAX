@@ -1,0 +1,185 @@
+import 'dart:convert';
+
+import '../lib/mission_step.dart';
+import 'harness.dart';
+
+// The owner ran a five-step mission, the screen said 5 of 5 completed, and the laptop was empty
+// because every step's only visible line was "none". These rules decide from evidence, so a step
+// cannot be called done when nothing was written.
+Future<void> run(Harness h) async {
+  const reply = '''
+Assigned task: write the threat model
+Files inspected: none
+Files modified: intel/auto-short/ULTORN.md
+Actions performed: wrote the document
+Tests executed: none
+Test results: none
+Errors encountered: none
+Remaining work: none
+
+```computer
+{"type":"write_file","path":"intel/auto-short/ULTORN.md","content":"# Threat model"}
+```
+''';
+
+  h.group('Mission step: reading the laptop actions out of a reply');
+  final acts = MissionStep.computerActions(reply);
+  h.t('one action is found', acts.length == 1, '${acts.length}');
+  h.t('its type survives', acts.first['type'] == 'write_file', '${acts.first}');
+  h.t('the block is removed from the readable text', !MissionStep.stripBlocks(reply).contains('```computer'));
+  h.t('the rest of the report survives', MissionStep.stripBlocks(reply).contains('Files modified'));
+  h.t('a broken block is not an action',
+      MissionStep.computerActions('```computer\n{not json}\n```').isEmpty);
+  h.t('two blocks are both found',
+      MissionStep.computerActions('```computer\n{"type":"screenshot"}\n```\n```computer\n{"type":"list_files"}\n```').length == 2);
+
+  h.group('Mission step: which tasks must leave a file');
+  h.t('a task naming a markdown file wants one', MissionStep.wantsFile('Write intel/auto-short/ULTORN.md covering risks'));
+  h.t('a task naming a lua file wants one', MissionStep.wantsFile('Create src/server/Main.server.lua'));
+  h.t('the file is extracted', MissionStep.targetFile('Write intel/auto-short/ULTORN.md') == 'intel/auto-short/ULTORN.md',
+      MissionStep.targetFile('Write intel/auto-short/ULTORN.md'));
+  h.t('a plain analysis task wants none', !MissionStep.wantsFile('Decide which encryption to use and explain why'));
+
+  h.group('Mission step: the verdict needs evidence');
+  final wrote = MissionStep.verdict(
+    prompt: 'Write intel/auto-short/ULTORN.md',
+    report: reply,
+    actions: acts,
+    results: [
+      {'ok': true}
+    ],
+  );
+  h.t('a successful write is a completed step', wrote.ok, wrote.line);
+  h.t('it names the file', wrote.line.contains('ULTORN.md'), wrote.line);
+  h.t('the laptop trace is kept', wrote.trace.contains('write_file: done'), wrote.trace);
+
+  final failedWrite = MissionStep.verdict(
+    prompt: 'Write intel/auto-short/ULTORN.md',
+    report: reply,
+    actions: acts,
+    results: [
+      {'error': 'the laptop helper said 500'}
+    ],
+  );
+  h.t('a failed write is not completed', !failedWrite.ok);
+  h.t('the reason is the laptop answer', failedWrite.line.contains('500'), failedWrite.line);
+
+  final claimedOnly = MissionStep.verdict(
+    prompt: 'Write intel/auto-short/ULTORN.md',
+    report: reply,
+    actions: const [],
+    results: const [],
+  );
+  h.t('claiming an edit without an action is not completed', !claimedOnly.ok, claimedOnly.line);
+  h.t('and the reason says nothing was written', claimedOnly.line.contains('nothing was written'), claimedOnly.line);
+
+  const honest = 'Files modified: none\nTests executed: none\nTest results: none';
+  final wanted = MissionStep.verdict(
+    prompt: 'Write intel/auto-short/ULTORN.md',
+    report: honest,
+    actions: const [],
+    results: const [],
+  );
+  h.t('a file task with no file is not completed', !wanted.ok, wanted.line);
+  h.t('the missing file is named', wanted.line.contains('ULTORN.md'), wanted.line);
+
+  final noLaptop = MissionStep.verdict(
+    prompt: 'Write intel/auto-short/ULTORN.md',
+    report: reply,
+    actions: const [],
+    results: const [],
+    hasLaptop: false,
+  );
+  h.t('with no laptop the reason says so', noLaptop.line.contains('no laptop'), noLaptop.line);
+
+  final analysis = MissionStep.verdict(
+    prompt: 'Decide which encryption to use and explain why',
+    report: honest,
+    actions: const [],
+    results: const [],
+  );
+  h.t('a thinking step can finish on its report', analysis.ok, analysis.line);
+  h.t('and it is labelled report only', analysis.line.contains('report only'), analysis.line);
+
+  final screenshot = MissionStep.verdict(
+    prompt: 'Take a screenshot of the game',
+    report: honest,
+    actions: const [
+      {'type': 'screenshot'}
+    ],
+    results: const [
+      {'image_png_b64': 'x'}
+    ],
+  );
+  h.t('an action that ran without writing still counts', screenshot.ok, screenshot.line);
+  h.t('and it says what ran', screenshot.line.contains('screenshot'), screenshot.line);
+
+  h.group('Mission step: what was written');
+  final two = MissionStep.writtenFiles(
+    [
+      {
+        'type': 'write_files',
+        'files': [
+          {'path': 'a.md'},
+          {'path': 'b.md'},
+        ]
+      },
+      {'type': 'write_file', 'path': 'c.md'},
+      {'type': 'write_file', 'path': 'd.md'},
+    ],
+    [
+      {'ok': true},
+      {'ok': true},
+      {'error': 'denied'},
+    ],
+  );
+  h.t('only successful writes are listed', two.length == 3, '$two');
+  h.t('the denied one is left out', !two.contains('d.md'), '$two');
+  h.t('the line shows three and hides the rest',
+      MissionStep.verdict(
+        prompt: 'Write x.md',
+        report: honest,
+        actions: [
+          {
+            'type': 'write_files',
+            'files': [
+              {'path': 'a.md'},
+              {'path': 'b.md'},
+              {'path': 'c.md'},
+              {'path': 'd.md'},
+            ]
+          }
+        ],
+        results: [
+          {'ok': true}
+        ],
+      ).line.contains('and 1 more'),
+      MissionStep.verdict(
+        prompt: 'Write x.md',
+        report: honest,
+        actions: [
+          {
+            'type': 'write_files',
+            'files': [
+              {'path': 'a.md'},
+              {'path': 'b.md'},
+              {'path': 'c.md'},
+              {'path': 'd.md'},
+            ]
+          }
+        ],
+        results: [
+          {'ok': true}
+        ],
+      ).line);
+
+  h.t('a claim of edits is recognised', MissionStep.verdict(
+        prompt: 'Write x.md',
+        report: 'Files modified: lib/a.dart, lib/b.dart',
+        actions: const [],
+        results: const [],
+      ).ok == false);
+  h.t('a json action round trip keeps its content',
+      jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
+          .contains('"content":"hi"'));
+}

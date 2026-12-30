@@ -6,9 +6,13 @@ import 'package:http/http.dart' as http;
 
 import 'agent_runner.dart';
 import 'audit.dart';
+import 'helper_store.dart';
+import 'laptop_bridge.dart';
 import 'mission_engine.dart';
+import 'mission_step.dart';
 import 'model_intel.dart';
 import 'native_bridge.dart';
+import 'prompts.dart';
 import 'sandbox.dart';
 import 'vision_data_page.dart';
 import 'vision_helper_tab.dart';
@@ -121,14 +125,36 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
         maxConcurrent: 2,
         execute: (task, missionGoal, worker) async {
           try {
-            final text = await _ask(worker, 'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n$_reportContract');
+            final link = await HelperStore.load();
+            final laptop = link != null;
+            final text = await _ask(
+              worker,
+              'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n'
+              '${laptop ? computerNote : 'No laptop is connected, so you cannot run anything on it. Do not pretend you did.'}'
+              '\n$_reportContract',
+            );
             final report = WorkerReport.parse(text);
             if (!report.complete) return TaskRun.failed('the report did not use the eight headings', worker: worker);
             final tests = TestReport.parse(text);
             if (tests.failed > 0) {
               return TaskRun.failed('failing tests: ${tests.failures.take(3).join(' | ')}', worker: worker);
             }
-            return TaskRun.ok(text, worker: worker);
+            // The agent's laptop actions are the work. Until they run, the step has done nothing.
+            final actions = MissionStep.computerActions(text).take(6).toList();
+            final results = <Map<String, dynamic>>[];
+            for (final a in actions) {
+              results.add(await _onLaptop(a));
+            }
+            final v = MissionStep.verdict(
+              prompt: task.prompt,
+              report: text,
+              actions: actions,
+              results: results,
+              hasLaptop: laptop,
+            );
+            final body = MissionStep.stripBlocks(text) + v.trace;
+            if (!v.ok) return TaskRun.failed(v.line, worker: worker);
+            return TaskRun.ok('$body\n\n[step] ${v.line}', worker: worker);
           } catch (err) {
             return TaskRun.failed('$err', worker: worker);
           }
@@ -146,6 +172,37 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
 
   Future<String> _ask(String agent, String message) =>
       AgentRunner.ask(agent, message, action: 'mission_task');
+
+  // A mission may drive the laptop, but every action still waits for the owner's tap.
+  Future<Map<String, dynamic>> _onLaptop(Map<String, dynamic> action) async {
+    final link = await HelperStore.load();
+    if (link == null) return {'error': 'no laptop is connected'};
+    final what = _describe(action);
+    if (!mounted) return {'error': 'the mission screen was closed before this could be approved'};
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Let the mission use the laptop?'),
+        content: Text(what, maxLines: 6, overflow: TextOverflow.ellipsis),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+        ],
+      ),
+    );
+    if (yes != true) return {'error': 'the owner denied it'};
+    return runComputer(link.address, link.key, action, () async => true);
+  }
+
+  String _describe(Map<String, dynamic> a) {
+    final type = (a['type'] ?? 'computer').toString();
+    if (type == 'write_files' && a['files'] is List) {
+      final paths = (a['files'] as List).map((f) => f is Map ? '${f['path']}' : '').take(6).join(', ');
+      return 'Write ${(a['files'] as List).length} file(s) into VisionWork on the laptop: $paths';
+    }
+    if (type == 'write_file') return 'Write ${a['path']} into VisionWork on the laptop';
+    return jsonEncode(a);
+  }
 
   Future<void> _makePlan() async {
     final goal = goalCtl.text.trim();
@@ -237,11 +294,17 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     if (mounted) setState(() => saved = null);
   }
 
+  // What the step line says: the evidence first, then the agent's own words.
   String _taskLine(String report) {
+    final step = RegExp(r'\[step\]\s*(.+)$', multiLine: true).firstMatch(report);
+    if (step != null) return step.group(1)!.trim();
     final tests = TestReport.parse(report);
-    final claimed = WorkerReport.parse(report).section('test results');
     if (tests.any) return tests.summary;
-    return claimed.isEmpty ? 'no test result reported' : claimed;
+    final w = WorkerReport.parse(report);
+    final actions = w.section('actions performed');
+    if (actions.isNotEmpty && !actions.toLowerCase().startsWith('none')) return actions;
+    final modified = w.filesModified;
+    return modified.isEmpty ? 'report only' : modified;
   }
 
   @override
