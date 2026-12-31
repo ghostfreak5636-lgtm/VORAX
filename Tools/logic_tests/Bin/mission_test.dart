@@ -64,6 +64,31 @@ Future<void> run(Harness h) async {
   h.t('failed task is retried automatically', tries == 2, 'tries: $tries');
   h.t('retry result is accepted', retry.byId('t1')!.state == TaskState.completed && retry.byId('t1')!.report.contains('retry'));
 
+  // ---------------------------------------------------------------- revive after a bad run
+  // The owner's run: step 2 failed, and the five steps after it sat blocked with no way forward.
+  final chain = MissionEngine(
+    workers: ['a'],
+    execute: (t, goal, worker) async =>
+        t.id == 't2' ? const TaskRun.failed('the agent said it changed files but sent no laptop action') : TaskRun.ok('done ${t.id}'),
+  );
+  await chain.start('mission', [
+    task('t1'),
+    task('t2', deps: ['t1'], attempts: 1),
+    task('t3', deps: ['t2'], attempts: 1),
+    task('t4', deps: ['t3'], attempts: 1),
+  ]);
+  await Future<void>.delayed(const Duration(milliseconds: 40));
+  h.t('one failure blocks the steps after it', chain.byId('t2')!.state == TaskState.failed && chain.byId('t3')!.state == TaskState.blocked,
+      chain.summary().text);
+  h.t('the blocked step says why', chain.byId('t3')!.error.contains('did not finish'), chain.byId('t3')!.error);
+  h.t('the stalled mission is not called finished', chain.summary().running == 0 && !chain.summary().finished, chain.summary().text);
+  h.t('the blocked steps are counted', chain.summary().blocked == 2, chain.summary().text);
+  final back = chain.reviveFailed();
+  h.t('one tap puts the failed step and its waiting steps back', back == 3, 'revived: $back');
+  await Future<void>.delayed(const Duration(milliseconds: 40));
+  h.t('the queue moves again', chain.byId('t2')!.state == TaskState.failed || chain.byId('t3')!.state != TaskState.blocked,
+      chain.summary().text);
+
   // ---------------------------------------------------------------- reassignment
   final seen = <String>[];
   final reassign = MissionEngine(

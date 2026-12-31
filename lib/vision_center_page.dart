@@ -233,7 +233,8 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               hasLaptop: laptop,
             );
             var trace = v.trace;
-            if (!v.ok && v.needsFile.isNotEmpty && laptop) {
+            final silent = v.needsFile.isNotEmpty || v.line.contains('no laptop action');
+            if (!v.ok && silent && laptop) {
               // The agent described the work but never wrote the file. One pointed retry: ask for the
               // action itself, not another description of it.
               final path = v.needsFile.isNotEmpty ? v.needsFile : MissionStep.fallbackPath(task.prompt, task.title);
@@ -616,6 +617,33 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
         visionSection(context, 'Mission progress',
             note: summary == null ? null : summary.text,
             children: [
+              if (e.tasks.any((t) => t.state == TaskState.failed || t.state == TaskState.blocked))
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 4),
+                  child: Row(children: [
+                    FilledButton.icon(
+                      onPressed: running
+                          ? null
+                          : () {
+                              final n = e.reviveFailed();
+                              setState(() {});
+                              unawaited(MissionStore.save(e.snapshot()));
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                content: Text(n == 0 ? 'nothing was waiting' : 'put $n step(s) back in the queue'),
+                              ));
+                            },
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry the failed steps'),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'A failed step stops the ones after it. This puts them back without starting a new plan.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ]),
+                ),
               for (final t in e.tasks)
                 ListTile(
                   dense: true,

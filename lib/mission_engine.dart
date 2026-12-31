@@ -444,6 +444,36 @@ class MissionEngine {
     }));
   }
 
+  // One tap after a bad run: the failed steps go back in the queue and the steps that were only
+  // waiting on them are released, so a single bad answer does not freeze the rest of the plan.
+  int reviveFailed() {
+    var revived = 0;
+    for (final t in _tasks) {
+      if (t.state == TaskState.failed) {
+        t.state = TaskState.todo;
+        t.error = '';
+        t.attempts = 0;
+        t.reassignments = 0;
+        t.worker = null;
+        revived += 1;
+      }
+    }
+    var changed = true;
+    while (changed) {
+      changed = false;
+      for (final t in _tasks) {
+        if (t.state != TaskState.blocked) continue;
+        if (_depsDead(t)) continue;
+        t.state = TaskState.todo;
+        t.error = '';
+        revived += 1;
+        changed = true;
+      }
+    }
+    _pump();
+    return revived;
+  }
+
   void _finish(MissionTask t, TaskRun run) {
     if (t.state != TaskState.running) {
       // cancelled or recovered while it was running: the late answer is not allowed to count.
