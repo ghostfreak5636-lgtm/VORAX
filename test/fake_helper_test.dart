@@ -157,11 +157,12 @@ void main() {
     try {
       final checks = await Diagnostics.helperChecks(c);
       final reveal = checks.firstWhere((x) => x.name.contains('reveal'));
-      expect(reveal.ok, isFalse);
+      expect(reveal.kind, CheckKind.note, reason: 'an old helper is a fact, not a fault');
       expect(reveal.detail, contains('older'));
       final report = Diagnostics.report(checks);
-      expect(report, contains('WHAT IS WRONG'));
-      expect(report, contains('re-download'));
+      expect(report, contains('NOTE'));
+      expect(report, isNot(contains('WHAT IS WRONG')));
+      expect(checks.any((c) => c.kind == CheckKind.fail), isFalse);
     } finally {
       c.dispose();
       await old.stop();
@@ -207,16 +208,22 @@ void main() {
     }
   });
 
+  // The owner's helper exactly: no reveal, no resources, no size or hash.
   test('diagnostics pass an old helper by reading the write back, and say it is old', () async {
-    final old = await FakeHelper.start(noProof: true);
+    final old = await FakeHelper.start(legacy: true, noProof: true);
     final c = HelperClient(old.base, old.key, timeout: const Duration(seconds: 5));
     try {
       final checks = await Diagnostics.helperChecks(c);
       final write = checks.firstWhere((x) => x.name.contains('writes a file'));
       expect(write.ok, isTrue, reason: write.detail);
       expect(write.detail, contains('reading it back'));
+      final revealNote = checks.firstWhere((x) => x.name.contains('reveal'));
+      expect(revealNote.kind, CheckKind.note);
       final resources = checks.firstWhere((x) => x.name.contains('resources'));
-      expect(resources.detail, contains('older'));
+      expect(resources.kind, CheckKind.note, reason: 'an old helper has no resources report');
+      expect(checks.any((c) => c.kind == CheckKind.fail), isFalse,
+          reason: 'nothing here is a fault of the phone or the app');
+      expect(Diagnostics.report(checks), isNot(contains('WHAT IS WRONG')));
     } finally {
       c.dispose();
       await old.stop();

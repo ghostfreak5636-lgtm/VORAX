@@ -387,9 +387,18 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
                 Padding(
                   padding: const EdgeInsets.only(top: 3),
                   child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Icon(c.ok ? Icons.check_circle : Icons.error_outline,
+                    Icon(
+                        switch (c.kind) {
+                          CheckKind.pass => Icons.check_circle,
+                          CheckKind.fail => Icons.error_outline,
+                          CheckKind.note => Icons.info_outline,
+                        },
                         size: 15,
-                        color: c.ok ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.error),
+                        color: switch (c.kind) {
+                          CheckKind.pass => Theme.of(context).colorScheme.primary,
+                          CheckKind.fail => Theme.of(context).colorScheme.error,
+                          CheckKind.note => Theme.of(context).colorScheme.onSurfaceVariant,
+                        }),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text('${c.name}${c.detail.isEmpty ? '' : ' — ${c.detail}'}',

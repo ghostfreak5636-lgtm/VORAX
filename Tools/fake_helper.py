@@ -122,6 +122,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "platform": sys.platform, "features": feats,
                                     "limitations": ["fake helper for tests"]})
         if p == "/resources":
+            if LEGACY:
+                # A helper from before the resources report answers 404, like the owner's does.
+                return self._send(404, {"error": "not found"})
             return self._send(200, {"ok": True, "cpu_percent": 3, "memory_percent": 20,
                                     "disk_free_gb": 40, "work_folder": WORK})
         if p == "/sessions":

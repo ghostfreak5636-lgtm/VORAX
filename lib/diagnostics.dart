@@ -3,14 +3,28 @@
 // prints one report he can copy in a single tap.
 import 'helper_client.dart';
 
+// A check either passed, failed, or is a note: something this helper cannot do, which is a fact
+// about its age rather than a fault to chase. Notes keep the report honest in both directions.
+enum CheckKind { pass, fail, note }
+
 class CheckResult {
   final String name;
   final bool ok;
   final String detail;
-  const CheckResult(this.name, this.ok, this.detail);
+  final CheckKind kind;
+  const CheckResult(this.name, this.ok, this.detail) : kind = ok ? CheckKind.pass : CheckKind.fail;
+  const CheckResult.note(this.name, this.detail)
+      : ok = true,
+        kind = CheckKind.note;
+
+  String get label => switch (kind) {
+        CheckKind.pass => 'PASS',
+        CheckKind.fail => 'FAIL',
+        CheckKind.note => 'NOTE',
+      };
 
   @override
-  String toString() => '${ok ? 'PASS' : 'FAIL'}  $name  ${detail.isEmpty ? '' : '— $detail'}';
+  String toString() => '$label  $name  ${detail.isEmpty ? '' : '— $detail'}';
 }
 
 class Diagnostics {
@@ -30,13 +44,12 @@ class Diagnostics {
     try {
       caps = await client.capabilitiesOrLegacy();
       out.add(CheckResult('capabilities', true, 'protocol ${caps.protocol}, features: ${caps.features.length}'));
-      out.add(CheckResult(
-        'can open the folder (reveal)',
-        caps.has('reveal_written_files'),
-        caps.has('reveal_written_files')
-            ? 'yes'
-            : 'no — this helper is older than the app; re-download it from the Laptop tab',
-      ));
+      if (caps.has('reveal_written_files')) {
+        out.add(const CheckResult('can open the folder (reveal)', true, 'yes'));
+      } else {
+        out.add(const CheckResult.note('can open the folder (reveal)',
+            'this helper is older than the app, so Vision opens the written file instead of the folder'));
+      }
     } on HelperException catch (e) {
       out.add(CheckResult('capabilities', false, e.message));
     }
@@ -87,8 +100,9 @@ class Diagnostics {
       out.add(CheckResult('reports the laptop resources', true,
           'work folder: ${r['work_folder'] ?? r['folder'] ?? 'not reported'}'));
     } on HelperException catch (e) {
-      out.add(CheckResult('reports the laptop resources', false,
-          e.message.contains('404') ? 'this helper is older than the app and has no resources report' : e.message));
+      out.add(e.message.contains('404')
+          ? const CheckResult.note('reports the laptop resources', 'this helper is older than the app and has no resources report')
+          : CheckResult('reports the laptop resources', false, e.message));
     }
     return out;
   }
@@ -114,17 +128,19 @@ class Diagnostics {
 
   // Plain text, no decoration: it has to survive being pasted into a chat.
   static String report(List<CheckResult> checks, {String helper = '', String engine = ''}) {
-    final ok = checks.where((c) => c.ok).length;
+    final pass = checks.where((c) => c.kind == CheckKind.pass).length;
+    final fail = checks.where((c) => c.kind == CheckKind.fail).length;
+    final note = checks.where((c) => c.kind == CheckKind.note).length;
     final b = StringBuffer()
       ..writeln('VISION DIAGNOSTICS')
       ..writeln('helper: ${helper.isEmpty ? 'not given' : helper}')
       ..writeln('engine: ${engine.isEmpty ? 'not checked' : engine}')
-      ..writeln('result: $ok of ${checks.length} passed')
+      ..writeln('result: $pass passed, $fail failed${note == 0 ? '' : ', $note note(s)'}')
       ..writeln();
     for (final c in checks) {
       b.writeln(c.toString());
     }
-    final bad = checks.where((c) => !c.ok).toList();
+    final bad = checks.where((c) => c.kind == CheckKind.fail).toList();
     if (bad.isNotEmpty) {
       b
         ..writeln()
