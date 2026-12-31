@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'audit.dart';
 import 'helper_client.dart';
+import 'diagnostics.dart';
 import 'network_diagnosis.dart';
 import 'helper_store.dart';
 import 'vision_ui.dart';
@@ -76,6 +78,35 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
   // A first try gives up after 10s. A phone on a weak Wi-Fi link needs longer, and "try again
   // slowly" is a different question from "try again".
   Duration attemptTimeout = const Duration(seconds: 10);
+
+  // The report the owner can copy in one tap, because a photo of a dialog is all he could send.
+  List<CheckResult> checks = const [];
+  bool checking = false;
+
+  Future<void> _runDiagnostics() async {
+    final c = client;
+    if (c == null) {
+      setState(() => error = 'Connect to the laptop first, then run the diagnostics.');
+      return;
+    }
+    setState(() {
+      checking = true;
+      checks = const [];
+    });
+    final out = await Diagnostics.helperChecks(c);
+    if (!mounted) return;
+    setState(() {
+      checking = false;
+      checks = out;
+    });
+  }
+
+  Future<void> _copyReport() async {
+    final text = Diagnostics.report(checks, helper: urlCtl.text.trim());
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => status = 'Diagnostics copied. Paste them into the chat.');
+  }
 
   Future<void> _connectPatiently() async {
     attemptTimeout = const Duration(seconds: 30);
@@ -334,6 +365,39 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
                 ),
               ),
             if (status.isNotEmpty) ...[const SizedBox(height: 8), Text(status, style: Theme.of(context).textTheme.bodySmall)],
+            const SizedBox(height: 10),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton.icon(
+                onPressed: checking || client == null ? null : _runDiagnostics,
+                icon: checking
+                    ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.medical_information_outlined, size: 18),
+                label: const Text('Run diagnostics'),
+              ),
+              if (checks.isNotEmpty)
+                TextButton.icon(
+                  onPressed: _copyReport,
+                  icon: const Icon(Icons.copy_all, size: 18),
+                  label: const Text('Copy report'),
+                ),
+            ]),
+            if (checks.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              for (final c in checks)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Icon(c.ok ? Icons.check_circle : Icons.error_outline,
+                        size: 15,
+                        color: c.ok ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.error),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text('${c.name}${c.detail.isEmpty ? '' : ' — ${c.detail}'}',
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ),
+                  ]),
+                ),
+            ],
             if (caps != null && caps!.legacy)
         Container(
           margin: const EdgeInsets.only(top: 8),

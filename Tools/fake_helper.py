@@ -115,8 +115,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "cpu_percent": 3, "memory_percent": 20,
                                     "disk_free_gb": 40, "work_folder": WORK})
         if p == "/sessions":
-            return self._send(200, {"ok": True, "sessions": [{"id": "s1", "agent": "vision",
-                                                             "active": True, "pending": 0}],
+            return self._send(200, {"ok": True, "sessions": [{"session_id": "s1", "agent": "vision",
+                                                             "status": "active", "pending": 0}],
                                     "max_sessions": 4})
         if p.startswith("/sessions/"):
             parts = p.strip("/").split("/")
@@ -126,8 +126,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not r:
                     return self._send(404, {"error": "unknown request"})
                 return self._send(200, {"ok": True, "status": r["status"], "result": r["result"]})
-            return self._send(200, {"ok": True, "session": {"id": parts[1], "agent": "vision",
-                                                            "active": True, "pending": 0}})
+            return self._send(200, {"ok": True, "session": {"session_id": parts[1], "agent": "vision",
+                                                            "status": "active", "pending": 0}})
         if p.startswith("/result/"):
             rid = p[len("/result/"):]
             with LOCK:
@@ -147,9 +147,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "wrong or missing key"})
         parts = p.strip("/").split("/")
         if p == "/sessions":
-            return self._send(200, {"ok": True, "session": {"id": "s1", "agent": "vision",
-                                                            "active": True, "pending": 0}})
+            return self._send(200, {"ok": True, "session_id": "s1", "agent": "vision",
+                                     "status": "active", "cursor_id": "c1", "pending": 0})
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "request":
+            if not parts[1]:
+                # An empty session id means the app sent a request for no session: refuse it here
+                # rather than let a test pass by accident.
+                return self._send(404, {"error": "empty session id"})
             body = self._body()
             rid = "r%d" % (len(REQUESTS) + 1)
             with LOCK:

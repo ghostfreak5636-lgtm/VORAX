@@ -318,6 +318,54 @@ Remaining work: none
   h.t('an already relative path is untouched', MissionStep.relativeToWork('specs/a.md') == 'specs/a.md');
   h.t('a bare name is untouched', MissionStep.relativeToWork('a.md') == 'a.md');
 
+
+  h.group('Mission step: looking is not doing');
+  final shot = <Map<String, dynamic>>[
+    {'type': 'screenshot'}
+  ];
+  final shotDone = <Map<String, dynamic>>[
+    {'ok': true}
+  ];
+  final looking = MissionStep.verdict(
+    prompt: 'Integrate intel briefs into complete spec. Read the four briefs and write specs/complete.md',
+    report: honest,
+    actions: shot,
+    results: shotDone,
+  );
+  h.t('a screenshot cannot finish a step that must write', !looking.ok, looking.line);
+  h.t('and it says the laptop was only looked at', looking.line.contains('only looked at'), looking.line);
+  final reading = MissionStep.verdict(
+    prompt: 'Read all four intel briefs and verify they meet the criteria',
+    report: honest,
+    actions: shot,
+    results: shotDone,
+  );
+  h.t('a screenshot cannot finish a reading step either', !reading.ok, reading.line);
+  final wantedLook = MissionStep.verdict(
+    prompt: 'Open the game and take a screenshot to show what is on the screen',
+    report: honest,
+    actions: shot,
+    results: shotDone,
+  );
+  h.t('a step that asks to look accepts a screenshot', wantedLook.ok, wantedLook.line);
+  final mixed = MissionStep.verdict(
+    prompt: 'Write specs/a.md',
+    report: honest,
+    actions: [
+      {'type': 'screenshot'},
+      {'type': 'write_file', 'path': 'specs/a.md', 'content': 'x'},
+    ],
+    results: [
+      {'ok': true},
+      {'ok': true, 'exists': true, 'size': 1, 'sha256': 'aa'},
+    ],
+  );
+  h.t('a screenshot plus a real write still completes', mixed.ok, mixed.line);
+  h.t('a read is an observation', MissionStep.isObservation({'type': 'read_file'}));
+  h.t('a listing is an observation', MissionStep.isObservation({'type': 'list_files'}));
+  h.t('a write is not an observation', !MissionStep.isObservation({'type': 'write_file'}));
+  h.t('an action step is not an observation', !MissionStep.isObservation({'type': 'run_code'}));
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));

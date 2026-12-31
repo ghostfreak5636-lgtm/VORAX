@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_coder/diagnostics.dart';
 import 'package:ai_coder/helper_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -127,6 +128,39 @@ void main() {
       await expectLater(wrong.capabilitiesOrLegacy(), throwsA(isA<HelperException>()));
     } finally {
       wrong.dispose();
+    }
+  });
+
+  test('a session id is not empty, so requests are addressed to a real session', () async {
+    final s = await client.createSession('vision');
+    expect(s.id, isNotEmpty);
+  });
+
+  test('diagnostics prove a write and pass on a current helper', () async {
+    final checks = await Diagnostics.helperChecks(client);
+    final byName = {for (final c in checks) c.name: c};
+    expect(byName['helper answers /ping']?.ok, isTrue);
+    expect(byName['writes a file and proves it is on disk']?.ok, isTrue,
+        reason: byName['writes a file and proves it is on disk']?.detail);
+    expect(byName['can open the folder (reveal)']?.ok, isTrue);
+    expect(checks.every((c) => c.ok), isTrue, reason: Diagnostics.report(checks));
+    expect(Diagnostics.report(checks), contains('passed'));
+  });
+
+  test('diagnostics name the old helper instead of passing it', () async {
+    final old = await FakeHelper.start(legacy: true);
+    final c = HelperClient(old.base, old.key, timeout: const Duration(seconds: 5));
+    try {
+      final checks = await Diagnostics.helperChecks(c);
+      final reveal = checks.firstWhere((x) => x.name.contains('reveal'));
+      expect(reveal.ok, isFalse);
+      expect(reveal.detail, contains('older'));
+      final report = Diagnostics.report(checks);
+      expect(report, contains('WHAT IS WRONG'));
+      expect(report, contains('re-download'));
+    } finally {
+      c.dispose();
+      await old.stop();
     }
   });
 }

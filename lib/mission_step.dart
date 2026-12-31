@@ -187,6 +187,18 @@ class MissionStep {
     return p.substring(i + 'VisionWork/'.length);
   }
 
+  // Actions that cannot change anything on the laptop.
+  static bool isObservation(Map<String, dynamic> a) {
+    final t = (a['type'] ?? '').toString();
+    return t == 'screenshot' || t == 'read_file' || t == 'list_files';
+  }
+
+  // Did this step actually ask to look at the screen? Then a screenshot is the deliverable.
+  static bool asksToLook(String prompt) {
+    final p = prompt.toLowerCase();
+    return p.contains('screenshot') || p.contains('look at the screen') || p.contains('what is on the screen');
+  }
+
   // A write the helper cannot prove is not a write, whatever the report says.
   static String unprovenWrite(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
     for (var i = 0; i < actions.length && i < results.length; i++) {
@@ -230,7 +242,20 @@ class MissionStep {
     }
 
     if (actions.isNotEmpty) {
-      // Actions ran but nothing was written (a screenshot, a listing): real work, no file.
+      // Looking is not doing. A screenshot or a listing cannot produce a document, and completing a
+      // step on one is how "2 completed" got said over a laptop that never moved.
+      final onlyLooked = actions.every((a) => isObservation(a));
+      if (onlyLooked) {
+        final wants = wantsDocument(prompt);
+        if (wants || !asksToLook(prompt)) {
+          return StepVerdict(
+            false,
+            wants
+                ? 'the laptop was only looked at (${laptopTrace(actions, results)}), and this step must produce a file'
+                : 'the laptop was only looked at (${laptopTrace(actions, results)}); this step needed the work done',
+          );
+        }
+      }
       return StepVerdict(true, 'ran ${actions.length} laptop action(s): ${laptopTrace(actions, results)}',
           trace: '\n\n[laptop] ${laptopTrace(actions, results)}');
     }
