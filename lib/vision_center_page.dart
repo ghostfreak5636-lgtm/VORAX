@@ -187,6 +187,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
             final text = await _ask(
               worker,
               'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n'
+              'If this task must produce a file, write it with write_file. Reading a file is not producing one.\n\n'
               '${laptop ? computerNote : 'No laptop is connected, so you cannot run anything on it. Do not pretend you did.'}'
               '\n$_reportContract',
             );
@@ -222,14 +223,29 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
             for (final a in actions) {
               results.add(await _onLaptop(a));
             }
-            final v = MissionStep.verdict(
+            var v = MissionStep.verdict(
               prompt: task.prompt,
               report: body,
               actions: actions,
               results: results,
               hasLaptop: laptop,
             );
-            final clean = MissionStep.stripBlocks(body) + v.trace;
+            var trace = v.trace;
+            if (!v.ok && v.needsFile.isNotEmpty && laptop) {
+              // The agent wrote the document but never saved it. Vision files what it wrote rather
+              // than throwing the work away, and says so instead of pretending the agent did it.
+              final path = MissionStep.fallbackPath(task.prompt, task.title);
+              final content = MissionStep.documentFrom(body);
+              final res = await _onLaptop({'type': 'write_file', 'path': path, 'content': content});
+              final err = (res['error'] ?? '').toString();
+              if (err.isEmpty) {
+                v = StepVerdict(true, 'the agent did not save it, so Vision filed its report as $path on the laptop');
+                trace = '\n\n[laptop] write_file $path: done (${content.length} characters, written by Vision from the agent report)';
+              } else {
+                v = StepVerdict(false, 'this step must produce $path and the write failed: $err');
+              }
+            }
+            final clean = MissionStep.stripBlocks(body) + trace;
             if (!v.ok) return TaskRun.failed(v.line, worker: worker);
             return TaskRun.ok('$clean\n\n[step] ${v.line}', worker: worker);
           } catch (err) {

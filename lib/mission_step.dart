@@ -15,7 +15,12 @@ class StepVerdict {
   // Extra text appended to the stored report so the audit of the mission shows what happened.
   final String trace;
 
-  const StepVerdict(this.ok, this.line, {this.trace = ''});
+  // A file this step still owes, or '' when it owes none. The caller may write the agent's own
+  // report to that path instead of failing the step, which is what a mission that produced a
+  // document but forgot to save it deserves.
+  final String needsFile;
+
+  const StepVerdict(this.ok, this.line, {this.trace = '', this.needsFile = ''});
 }
 
 class MissionStep {
@@ -45,13 +50,54 @@ class MissionStep {
 
   static String stripBlocks(String reply) => reply.replaceAll(_block, '').trim();
 
-  // The first file the task asks for, or '' when the task is thinking rather than writing.
+  // A file the task asks to be WRITTEN. A path that appears after "read", "from" or "based on"
+  // is an input: the mission that read four intel briefs and wrote one spec was failed because
+  // the first path in its wording was one of the briefs it was told to read.
+  static final RegExp _writeVerb =
+      RegExp(r'\b(write|writes|writing|create|creates|save|saves|produce|produces|generate|draft|compose|update|append|output)\b',
+          caseSensitive: false);
+
   static String targetFile(String prompt) {
-    final m = _path.firstMatch(prompt);
-    return m == null ? '' : m.group(0)!;
+    for (final m in _path.allMatches(prompt)) {
+      final before = prompt.substring(m.start > 90 ? m.start - 90 : 0, m.start);
+      if (_writeVerb.hasMatch(before)) return m.group(0)!;
+    }
+    return '';
   }
 
   static bool wantsFile(String prompt) => targetFile(prompt).isNotEmpty;
+
+  // "write a spec document" with no path still means a document must exist at the end.
+  static bool wantsDocument(String prompt) {
+    final p = prompt.toLowerCase();
+    if (wantsFile(prompt)) return true;
+    final verb = RegExp(r'\b(write|draft|compose|produce|create|prepare|finish|complete)\b').hasMatch(p);
+    final noun = RegExp(r'\b(doc|document|spec|specification|report|brief|note|notes|summary|plan|readme|manual|guide)\b')
+        .hasMatch(p);
+    return verb && noun;
+  }
+
+  // Where the report should be filed when the agent wrote the document but never saved it.
+  static String fallbackPath(String prompt, String title) {
+    final named = targetFile(prompt);
+    if (named.isNotEmpty) return named;
+    final slug = title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return 'specs/${slug.isEmpty ? 'mission-report' : slug}.md';
+  }
+
+  // The document the agent wrote, ready to be filed: its report without the eight headings'
+  // scaffolding when a Deliverable section exists, otherwise the reply as it stands.
+  static String documentFrom(String report) {
+    final clean = stripBlocks(report);
+    final m = RegExp(r'^[#>*\-\s]*(?:deliverable|document|output|content)[^:]*:\s*([\s\S]*)$',
+            caseSensitive: false, multiLine: true)
+        .firstMatch(clean);
+    final body = m == null ? clean : m.group(1)!.trim();
+    return body.trim().isEmpty ? clean.trim() : body;
+  }
 
   // What the laptop answered, in one line per action.
   static String laptopTrace(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
@@ -124,13 +170,12 @@ class MissionStep {
       );
     }
 
-    if (wantsFile(prompt)) {
-      return StepVerdict(
-        false,
-        hasLaptop
-            ? 'this step asks for ${targetFile(prompt)} but no file was written'
-            : 'this step asks for ${targetFile(prompt)} but no laptop is connected to write it',
-      );
+    if (wantsDocument(prompt)) {
+      final path = fallbackPath(prompt, '');
+      if (!hasLaptop) {
+        return StepVerdict(false, 'this step must produce $path but no laptop is connected to write it');
+      }
+      return StepVerdict(false, 'this step must produce $path but nothing was written', needsFile: path);
     }
 
     // A step whose deliverable is the thinking itself: the report is the work.

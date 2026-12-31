@@ -179,6 +179,71 @@ Remaining work: none
         actions: const [],
         results: const [],
       ).ok == false);
+  h.group('Mission step: reading a file is not writing it');
+  const readThenWrite =
+      'Read all four intel briefs (ULTORN.md, VODYANITSA.md, MARINER.md, CLIPBOT.md) and complete the full spec document';
+  h.t('a path after "read" is not a deliverable', MissionStep.targetFile(readThenWrite) == '',
+      MissionStep.targetFile(readThenWrite));
+  h.t('but a document is still owed', MissionStep.wantsDocument(readThenWrite));
+  h.t(
+      'the owed file is named by the title',
+      MissionStep.fallbackPath(readThenWrite, 'Complete full spec document') == 'specs/complete-full-spec-document.md',
+      MissionStep.fallbackPath(readThenWrite, 'Complete full spec document'));
+  h.t('a path after "write" is a deliverable',
+      MissionStep.targetFile('Write intel/auto-short/ULTORN.md covering risks') == 'intel/auto-short/ULTORN.md',
+      MissionStep.targetFile('Write intel/auto-short/ULTORN.md covering risks'));
+  h.t('a path after "create" is a deliverable',
+      MissionStep.targetFile('Create src/server/Main.server.lua for the game') == 'src/server/Main.server.lua',
+      MissionStep.targetFile('Create src/server/Main.server.lua for the game'));
+  h.t('a path after "save" is a deliverable', MissionStep.targetFile('Save the result as out/result.json') == 'out/result.json',
+      MissionStep.targetFile('Save the result as out/result.json'));
+  h.t('a named write target wins over the title',
+      MissionStep.fallbackPath('Write docs/spec.md now', 'Whatever') == 'docs/spec.md',
+      MissionStep.fallbackPath('Write docs/spec.md now', 'Whatever'));
+  h.t('a title with punctuation makes a clean name',
+      MissionStep.fallbackPath('Write a summary', 'Fix: the "release" build!') == 'specs/fix-the-release-build.md',
+      MissionStep.fallbackPath('Write a summary', 'Fix: the "release" build!'));
+  h.t('an empty title still gets a name', MissionStep.fallbackPath('Write a summary', '') == 'specs/mission-report.md',
+      MissionStep.fallbackPath('Write a summary', ''));
+  h.t('a task that only reads owes no file', !MissionStep.wantsDocument('Read the briefs and report what you found'));
+
+  h.group('Mission step: the verdict when a document is owed');
+  final owed = MissionStep.verdict(
+    prompt: readThenWrite,
+    report: honest,
+    actions: const [],
+    results: const [],
+  );
+  h.t('it is not completed', !owed.ok, owed.line);
+  h.t('it names a file to write', owed.needsFile.isNotEmpty, owed.needsFile);
+  h.t('the reason says nothing was written', owed.line.contains('nothing was written'), owed.line);
+  final noLaptopOwed = MissionStep.verdict(
+    prompt: readThenWrite,
+    report: honest,
+    actions: const [],
+    results: const [],
+    hasLaptop: false,
+  );
+  h.t('with no laptop it says so', noLaptopOwed.line.contains('no laptop'), noLaptopOwed.line);
+  h.t('and asks for no file it cannot write', noLaptopOwed.needsFile.isEmpty, noLaptopOwed.needsFile);
+
+  h.group('Mission step: the document to file');
+  const withDeliverable = 'Assigned task: complete the spec\n'
+      'Files modified: none\n'
+      'Tests executed: none\n'
+      'Test results: none\n'
+      '\n'
+      'Deliverable:\n'
+      '# Shorts uploader spec\n'
+      'The uploader queues one video at a time.\n';
+  final filed = MissionStep.documentFrom(withDeliverable);
+  h.t('a Deliverable section is used', filed.startsWith('# Shorts uploader spec'), filed);
+  h.t('the headings are left out', !filed.contains('Assigned task'), filed);
+  h.t('without a section the whole reply is the document',
+      MissionStep.documentFrom('Just this text').trim() == 'Just this text');
+  h.t('computer blocks never end up in the document',
+      !MissionStep.documentFrom('Text\n```computer\n{"type":"screenshot"}\n```').contains('```'));
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
