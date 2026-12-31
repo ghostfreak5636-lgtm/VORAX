@@ -230,12 +230,13 @@ ALLOW_TAILSCALE = False
 POLICY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "helper_policy.json")
 POLICY = {
     "remote_types": ["screenshot", "click", "open"],  # allowed when the request comes over Tailscale
-    "home_types": ["screenshot", "click", "type", "key", "open", "run", "write_file", "write_files", "read_file", "list_files", "open_file", "install_rojo", "rojo_build", "run_code"],
+    "home_types": ["screenshot", "click", "type", "key", "open", "run", "write_file", "write_files", "read_file", "list_files", "open_file", "reveal", "install_rojo", "rojo_build", "run_code"],
     "block_keys": ["delete", "del"],
 }
-POLICY_VERSION = 3
+POLICY_VERSION = 4
 NEW_IN_V2 = ["write_file", "write_files", "read_file", "list_files", "open_file", "install_rojo", "rojo_build"]
 NEW_IN_V3 = ["run_code"]
+NEW_IN_V4 = ["reveal"]
 
 
 def load_policy():
@@ -255,7 +256,7 @@ def load_policy():
                 POLICY[k] = [x.lower() for x in d[k]]
         if not isinstance(d.get("version"), int) or d["version"] < POLICY_VERSION:
             # an older rules file: switch on the new file actions once, then the owner's own edits stay as they are
-            for t in NEW_IN_V2 + NEW_IN_V3:
+            for t in NEW_IN_V2 + NEW_IN_V3 + NEW_IN_V4:
                 if t not in POLICY["home_types"]:
                     POLICY["home_types"].append(t)
             out = dict(POLICY)
@@ -324,6 +325,8 @@ def describe(a):
         return "List your VisionWork folder"
     if t == "open_file":
         return "Open " + str(a.get("path", "")) + " from your VisionWork folder"
+    if t == "reveal":
+        return "Show your VisionWork folder in Explorer" + (" (%s)" % a.get("path") if a.get("path") else "")
     if t == "install_rojo":
         return "Download Rojo (open-source Roblox tool, from its official GitHub page) into VisionWork/tools"
     if t == "rojo_build":
@@ -408,6 +411,12 @@ def validate(a):
             total += len(f["content"])
         if total > 400000:
             return "too much text in one go (max 400000 characters)"
+        return None
+    if t == "reveal":
+        if a.get("path") in (None, ""):
+            return None
+        if not safe_path(a.get("path")):
+            return "path must be a relative path inside the VisionWork folder"
         return None
     if t in ("read_file", "open_file"):
         fp = safe_path(a.get("path"))
@@ -505,6 +514,19 @@ def do_action(a):
                 fh.write(f["content"])
             saved.append(f["path"])
         return {"ok": True, "saved": saved, "folder": WORK}
+    if t == "reveal":
+        # The owner asked for the work to be visible: open the folder the files went into.
+        fp = WORK if a.get("path") in (None, "") else safe_path(a["path"])
+        if not os.path.isdir(fp):
+            fp = WORK
+        os.makedirs(fp, exist_ok=True)
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", fp])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", fp])
+        else:
+            subprocess.Popen(["xdg-open", fp])
+        return {"ok": True, "opened": fp}
     if t == "read_file":
         fp = safe_path(a["path"])
         with open(fp, "r", encoding="utf-8", errors="replace") as f:
@@ -729,7 +751,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True, "name": "vision-helper", "protocol": 1,
                 "protocol_name": "vision-helper/1", "protocol_version": 1, "platform": sys.platform,
                 "features": ["session_scoped_requests", "virtual_cursor_ids", "owner_approval", "shared_physical_desktop",
-                             "session_expiry", "file_operations", "controlled_code_execution", "resource_report"],
+                             "session_expiry", "file_operations", "controlled_code_execution", "resource_report",
+                             "reveal_written_files"],
                 "limitations": ["one physical Windows desktop", "mouse and keyboard actions are serialized",
                                 "no isolated VM/RDP desktop sessions",
                                 "run_code is not a security sandbox: approved code runs as your Windows user"]

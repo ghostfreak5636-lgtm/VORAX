@@ -360,6 +360,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
       await e.start(goal, p.tasks);
       await _waitFor(e);
       if (mounted) setState(() => status = 'Mission finished: ${e.summary().text}');
+      await _showTheWork(e);
       await MissionStore.clear();
       if (mounted) setState(() => saved = null);
     } catch (err) {
@@ -367,6 +368,37 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     } finally {
       if (mounted) setState(() => running = false);
     }
+  }
+
+  // The owner's complaint was that the laptop screen did nothing at all. Files landing in a folder
+  // he is not looking at is not visible work, so the mission offers to open that folder.
+  Future<void> _showTheWork(MissionEngine e) async {
+    if (!laptop) return;
+    final wrote = e.tasks.where((t) => t.report.contains('[laptop] write_file')).length;
+    if (wrote == 0) return;
+    if (!mounted) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Show the files on the laptop?'),
+        content: Text('$wrote step(s) wrote files into VisionWork. Open that folder on the laptop now?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Open the folder')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    final link = await HelperStore.load();
+    if (link == null) return;
+    final r = await runComputer(link.address, link.key, {'type': 'reveal'}, () async => true);
+    if (!mounted) return;
+    final err = (r['error'] ?? '').toString();
+    setState(() {
+      status = err.isEmpty
+          ? 'Opened ${(r['opened'] ?? 'VisionWork').toString()} on the laptop.'
+          : 'Could not open the folder: $err (your helper may be older than this app; re-download it from the Laptop tab)';
+    });
   }
 
   Future<void> _resume() async {

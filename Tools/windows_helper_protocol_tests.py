@@ -310,6 +310,23 @@ class HelperProtocolTests(unittest.TestCase):
             self.helper.SESSIONS.pop(sid, None)
             self.helper.REQUESTS.pop(rid, None)
 
+
+    def test_reveal_opens_only_inside_visionwork(self):
+        self.assertEqual(self.helper.validate({"type": "reveal"}), None)
+        self.assertEqual(self.helper.validate({"type": "reveal", "path": "specs"}), None)
+        for bad in ({"type": "reveal", "path": "../outside"}, {"type": "reveal", "path": "/etc"},
+                    {"type": "reveal", "path": "C:\\Windows"}):
+            self.assertTrue(self.helper.validate(bad), bad)
+
+    def test_reveal_is_described_for_the_owner(self):
+        self.assertIn("VisionWork", self.helper.describe({"type": "reveal"}))
+        self.assertIn("specs", self.helper.describe({"type": "reveal", "path": "specs"}))
+
+    def test_capabilities_mention_revealing_written_files(self):
+        status, _, data = self.get_json("/capabilities")
+        self.assertEqual(status, 200)
+        self.assertIn("reveal_written_files", data.get("features", []))
+
     def test_run_code_validation_refuses_escape_and_non_python(self):
         bad = [
             {"type": "run_code", "path": "../../evil.py"},

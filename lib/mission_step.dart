@@ -113,6 +113,17 @@ class MissionStep {
   static int successes(List<Map<String, dynamic>> results) =>
       results.where((r) => (r['error'] ?? '').toString().isEmpty).length;
 
+  // Where a write really landed. The helper answers with the absolute path it saved, which is the
+  // only thing worth showing: "wrote specs/a.md" is a claim, "wrote C:\\Users\\...\\VisionWork\\a.md" is
+  // something the owner can go and look at.
+  static String savedPath(Map<String, dynamic> result, String requested) {
+    for (final k in const ['saved', 'opened', 'folder']) {
+      final v = result[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return requested;
+  }
+
   // Files the successful write actions named, so the step can show what now exists.
   static List<String> writtenFiles(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
     final out = <String>[];
@@ -120,10 +131,12 @@ class MissionStep {
       if ((results[i]['error'] ?? '').toString().isNotEmpty) continue;
       final a = actions[i];
       final type = (a['type'] ?? '').toString();
-      if (type == 'write_file' && a['path'] != null) out.add(a['path'].toString());
+      if (type == 'write_file' && a['path'] != null) {
+        out.add(savedPath(results[i], a['path'].toString()));
+      }
       if (type == 'write_files' && a['files'] is List) {
         for (final f in a['files'] as List) {
-          if (f is Map && f['path'] != null) out.add(f['path'].toString());
+          if (f is Map && f['path'] != null) out.add(savedPath(results[i], f['path'].toString()));
         }
       }
     }

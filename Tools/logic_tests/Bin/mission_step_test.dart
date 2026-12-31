@@ -244,6 +244,31 @@ Remaining work: none
   h.t('computer blocks never end up in the document',
       !MissionStep.documentFrom('Text\n```computer\n{"type":"screenshot"}\n```').contains('```'));
 
+
+  h.group('Mission step: the path the helper actually saved');
+  h.t('the absolute saved path is used',
+      MissionStep.savedPath({'ok': true, 'saved': r'C:\Users\me\VisionWork\specs\a.md'}, 'specs/a.md') ==
+          r'C:\Users\me\VisionWork\specs\a.md',
+      MissionStep.savedPath({'ok': true, 'saved': r'C:\Users\me\VisionWork\specs\a.md'}, 'specs/a.md'));
+  h.t('an opened folder is used', MissionStep.savedPath({'ok': true, 'opened': '/home/me/VisionWork'}, '') == '/home/me/VisionWork',
+      MissionStep.savedPath({'ok': true, 'opened': '/home/me/VisionWork'}, ''));
+  h.t('a folder answer is used', MissionStep.savedPath({'folder': r'C:\VisionWork'}, 'x.md') == r'C:\VisionWork',
+      MissionStep.savedPath({'folder': r'C:\VisionWork'}, 'x.md'));
+  h.t('without an answer the requested path stands', MissionStep.savedPath({'ok': true}, 'specs/a.md') == 'specs/a.md');
+  h.t('an empty saved value falls back', MissionStep.savedPath({'saved': '  '}, 'specs/a.md') == 'specs/a.md');
+  h.t('a non text answer falls back', MissionStep.savedPath({'saved': 12}, 'specs/a.md') == 'specs/a.md');
+  final real = MissionStep.verdict(
+    prompt: 'Write specs/a.md',
+    report: honest,
+    actions: [
+      {'type': 'write_file', 'path': 'specs/a.md'}
+    ],
+    results: [
+      {'ok': true, 'saved': r'C:\Users\me\VisionWork\specs\a.md'}
+    ],
+  );
+  h.t('the step line shows where the file really is', real.line.contains(r'C:\Users\me\VisionWork'), real.line);
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
