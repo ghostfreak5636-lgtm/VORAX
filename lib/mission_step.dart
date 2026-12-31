@@ -88,6 +88,26 @@ class MissionStep {
     return 'specs/${slug.isEmpty ? 'mission-report' : slug}.md';
   }
 
+  // What the worker says it still has to do, so a failure can quote the agent instead of guessing.
+  static String remainingWork(String report) {
+    final m = RegExp(r'^[#>*\-\s]*remaining work[^:]*:\s*(.+)$', caseSensitive: false, multiLine: true)
+        .firstMatch(report);
+    if (m == null) return '';
+    final v = m.group(1)!.trim();
+    if (v.isEmpty || v.toLowerCase() == 'none') return '';
+    return v.length > 160 ? '${v.substring(0, 160)}…' : v;
+  }
+
+  // Where a worker's own status report is kept when it produced no document. It is deliberately
+  // outside specs/: a report is evidence about the work, never the deliverable itself.
+  static String reportPath(String title) {
+    final slug = title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return '_reports/${slug.isEmpty ? 'step' : slug}-report.md';
+  }
+
   // The document the agent wrote, ready to be filed: its report without the eight headings'
   // scaffolding when a Deliverable section exists, otherwise the reply as it stands.
   static String documentFrom(String report) {

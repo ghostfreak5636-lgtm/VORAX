@@ -234,20 +234,46 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
             );
             var trace = v.trace;
             if (!v.ok && v.needsFile.isNotEmpty && laptop) {
-              // The agent wrote the document but never saved it. Vision files what it wrote rather
-              // than throwing the work away, and says so instead of pretending the agent did it.
-              final path = MissionStep.fallbackPath(task.prompt, task.title);
-              final content = MissionStep.documentFrom(body);
-              final res = await _onLaptop({'type': 'write_file', 'path': path, 'content': content});
-              final err = (res['error'] ?? '').toString();
-              if (err.isEmpty && !MissionStep.writeProven(res, content.length)) {
-                v = StepVerdict(false, 'the laptop reported saving $path but the file is not on the disk');
-              } else if (err.isEmpty) {
-                final proof = MissionStep.proofLine(MissionStep.savedPath(res, path), res);
-                v = StepVerdict(true, 'the agent did not save it, so Vision filed its report as $proof');
-                trace = '\n\n[laptop] write_file $path: proven on disk (${content.length} characters, written by Vision from the agent report)';
+              // The agent described the work but never wrote the file. One pointed retry: ask for the
+              // action itself, not another description of it.
+              final path = v.needsFile.isNotEmpty ? v.needsFile : MissionStep.fallbackPath(task.prompt, task.title);
+              final second = await _ask(
+                worker,
+                'You did not write $path. Do not describe the work again. Reply with ONE fenced '
+                'computer block that writes the complete document, like this:\n'
+                '```computer\n{"type":"write_file","path":"$path","content":"...the whole document..."}\n```',
+              );
+              final more = MissionStep.computerActions(second).take(3).toList();
+              for (final a in more) {
+                actions.add(a);
+                results.add(await _onLaptop(a));
+              }
+              var again = MissionStep.verdict(
+                prompt: task.prompt,
+                report: second,
+                actions: more,
+                results: results.sublist(results.length - more.length),
+                hasLaptop: laptop,
+              );
+              if (again.ok) {
+                v = again;
+                trace = again.trace;
+                body = second;
               } else {
-                v = StepVerdict(false, 'this step must produce $path and the write failed: $err');
+                // Still no document. Keep the worker's own report as evidence, in a folder that
+                // cannot be mistaken for the deliverable, and fail the step honestly.
+                final reportAt = MissionStep.reportPath(task.title);
+                final content = MissionStep.documentFrom(body);
+                final res = await _onLaptop({'type': 'write_file', 'path': reportAt, 'content': content});
+                final err = (res['error'] ?? '').toString();
+                final remaining = MissionStep.remainingWork(body);
+                final proof = err.isEmpty && MissionStep.writeProven(res, content.length)
+                    ? ' Its report is at ${MissionStep.proofLine(MissionStep.savedPath(res, reportAt), res)}.'
+                    : '';
+                v = StepVerdict(
+                  false,
+                  'the agent never wrote $path${remaining.isEmpty ? '' : ' (it says: "$remaining")'}.$proof',
+                );
               }
             }
             final clean = MissionStep.stripBlocks(body) + trace;

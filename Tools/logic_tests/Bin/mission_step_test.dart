@@ -366,6 +366,27 @@ Remaining work: none
   h.t('a write is not an observation', !MissionStep.isObservation({'type': 'write_file'}));
   h.t('an action step is not an observation', !MissionStep.isObservation({'type': 'run_code'}));
 
+
+  h.group('Mission step: a report is not a deliverable');
+  h.t('a report is kept outside specs',
+      MissionStep.reportPath('Integrate intel briefs into complete spec') ==
+          '_reports/integrate-intel-briefs-into-complete-spec-report.md',
+      MissionStep.reportPath('Integrate intel briefs into complete spec'));
+  h.t('an empty title still gets a name', MissionStep.reportPath('') == '_reports/step-report.md');
+  final unfinished = '''
+Assigned task:
+Read all four intel briefs and write the spec
+Files modified:
+none
+Remaining work:
+Write complete integrated spec combining all five documents into specs/shorter-uploader.md
+''';
+  h.t('the worker own words are quoted', MissionStep.remainingWork(unfinished).startsWith('Write complete integrated spec'),
+      MissionStep.remainingWork(unfinished));
+  h.t('"none" means nothing remains', MissionStep.remainingWork('Remaining work:\nnone') == '');
+  h.t('a missing heading is empty', MissionStep.remainingWork('nothing here') == '');
+  h.t('a very long line is cut', MissionStep.remainingWork('Remaining work: ${'x' * 400}').length <= 161);
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
