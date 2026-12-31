@@ -311,6 +311,31 @@ class HelperProtocolTests(unittest.TestCase):
             self.helper.REQUESTS.pop(rid, None)
 
 
+
+    def test_write_file_proves_the_file_is_on_disk(self):
+        import hashlib, os
+        work = self.helper.WORK
+        os.makedirs(work, exist_ok=True)
+        out = self.helper.do_action({"type": "write_file", "path": "proof/check.md", "content": "hello proof"})
+        self.assertTrue(out.get("ok"), out)
+        self.assertTrue(out.get("saved", "").endswith(os.path.join("proof", "check.md")), out)
+        self.assertTrue(out.get("exists"), out)
+        self.assertEqual(out.get("size"), len("hello proof"))
+        self.assertEqual(out.get("sha256"), hashlib.sha256(b"hello proof").hexdigest())
+
+    def test_write_files_proves_each_file(self):
+        import os
+        os.makedirs(self.helper.WORK, exist_ok=True)
+        out = self.helper.do_action({"type": "write_files", "files": [
+            {"path": "proof/a.md", "content": "aaa"},
+            {"path": "proof/b.md", "content": "bbbb"},
+        ]})
+        self.assertTrue(out.get("ok"), out)
+        sizes = {f["path"]: f.get("size") for f in out.get("files", [])}
+        self.assertEqual(sizes.get("proof/a.md"), 3)
+        self.assertEqual(sizes.get("proof/b.md"), 4)
+        self.assertTrue(all(f.get("exists") for f in out["files"]), out)
+
     def test_reveal_opens_only_inside_visionwork(self):
         self.assertEqual(self.helper.validate({"type": "reveal"}), None)
         self.assertEqual(self.helper.validate({"type": "reveal", "path": "specs"}), None)

@@ -102,6 +102,8 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   String engineError = '';
   bool engineOk = false;
   bool laptop = false;
+  // Every file this run can prove is on the laptop: path and the helper's byte count.
+  final proved = <String, int>{};
   MissionEngine? engine;
   MissionPlan? plan;
   MissionSnapshot? saved;
@@ -238,9 +240,12 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               final content = MissionStep.documentFrom(body);
               final res = await _onLaptop({'type': 'write_file', 'path': path, 'content': content});
               final err = (res['error'] ?? '').toString();
-              if (err.isEmpty) {
-                v = StepVerdict(true, 'the agent did not save it, so Vision filed its report as $path on the laptop');
-                trace = '\n\n[laptop] write_file $path: done (${content.length} characters, written by Vision from the agent report)';
+              if (err.isEmpty && !MissionStep.writeProven(res, content.length)) {
+                v = StepVerdict(false, 'the laptop reported saving $path but the file is not on the disk');
+              } else if (err.isEmpty) {
+                final proof = MissionStep.proofLine(MissionStep.savedPath(res, path), res);
+                v = StepVerdict(true, 'the agent did not save it, so Vision filed its report as $proof');
+                trace = '\n\n[laptop] write_file $path: proven on disk (${content.length} characters, written by Vision from the agent report)';
               } else {
                 v = StepVerdict(false, 'this step must produce $path and the write failed: $err');
               }
@@ -359,6 +364,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     try {
       await e.start(goal, p.tasks);
       await _waitFor(e);
+      _collectProof(e);
       if (mounted) setState(() => status = 'Mission finished: ${e.summary().text}');
       await _showTheWork(e);
       await MissionStore.clear();
@@ -367,6 +373,18 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
       if (mounted) setState(() => error = 'Mission stopped: $err');
     } finally {
       if (mounted) setState(() => running = false);
+    }
+  }
+
+  // Read back what the run can prove from its own step reports, so the screen shows a list of
+  // real files with real sizes rather than a sentence.
+  void _collectProof(MissionEngine e) {
+    proved.clear();
+    final re = RegExp(r'([A-Za-z]:\\[^()\n]+\.\w+|VisionWork[/\\][^()\n]+\.\w+) \((\d+) bytes');
+    for (final t in e.tasks) {
+      for (final m in re.allMatches(t.report)) {
+        proved[m.group(1)!] = int.tryParse(m.group(2)!) ?? 0;
+      }
     }
   }
 
@@ -389,6 +407,10 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
       ),
     );
     if (yes != true) return;
+    await _revealFolder();
+  }
+
+  Future<void> _revealFolder() async {
     final link = await HelperStore.load();
     if (link == null) return;
     final r = await runComputer(link.address, link.key, {'type': 'reveal'}, () async => true);
@@ -505,6 +527,21 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
                 label: const Text('Run'),
               ),
             ]),
+            if (proved.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('On the laptop (${proved.length} file${proved.length == 1 ? '' : 's'}, proven by size and hash)',
+                  style: Theme.of(context).textTheme.labelMedium),
+              for (final f in proved.entries)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text('${f.key} · ${f.value} bytes', style: const TextStyle(fontSize: 11)),
+                ),
+              TextButton.icon(
+                onPressed: running ? null : _revealFolder,
+                icon: const Icon(Icons.folder_open, size: 16),
+                label: const Text('Show VisionWork on the laptop'),
+              ),
+            ],
             if (status.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(status, style: Theme.of(context).textTheme.bodySmall),

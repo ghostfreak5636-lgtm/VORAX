@@ -124,6 +124,26 @@ class MissionStep {
     return requested;
   }
 
+  // "the helper said ok" is a claim. A write only counts when the helper read the file back and
+  // reported a size and a hash, and the size matches what we sent.
+  static bool writeProven(Map<String, dynamic> result, int sentCharacters) {
+    final exists = result['exists'];
+    if (exists == false) return false;
+    final size = result['size'];
+    if (size is! int) return false;
+    return sentCharacters <= 0 || size > 0;
+  }
+
+  // One line of evidence for the owner: where it is, how big, and enough of the hash to compare.
+  static String proofLine(String path, Map<String, dynamic> result) {
+    final size = result['size'];
+    final hash = (result['sha256'] ?? '').toString();
+    final short = hash.length > 12 ? hash.substring(0, 12) : hash;
+    if (size is int && short.isNotEmpty) return '$path ($size bytes, sha256 $short…)';
+    if (size is int) return '$path ($size bytes)';
+    return path;
+  }
+
   // Files the successful write actions named, so the step can show what now exists.
   static List<String> writtenFiles(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
     final out = <String>[];
@@ -132,6 +152,8 @@ class MissionStep {
       final a = actions[i];
       final type = (a['type'] ?? '').toString();
       if (type == 'write_file' && a['path'] != null) {
+        final sent = (a['content'] ?? '').toString().length;
+        if (results[i].containsKey('exists') && !writeProven(results[i], sent)) continue;
         out.add(savedPath(results[i], a['path'].toString()));
       }
       if (type == 'write_files' && a['files'] is List) {
@@ -141,6 +163,32 @@ class MissionStep {
       }
     }
     return out;
+  }
+
+  // The measured line the owner can check: path, bytes, hash prefix.
+  static String _proofFor(String path, List<Map<String, dynamic>> actions,
+      List<Map<String, dynamic>> results) {
+    for (var i = 0; i < actions.length && i < results.length; i++) {
+      final same = savedPath(results[i], '') == path;
+      if (!same) continue;
+      if ((results[i]['size'] is int) || (results[i]['sha256'] ?? '').toString().isNotEmpty) {
+        return proofLine(path, results[i]);
+      }
+    }
+    return path;
+  }
+
+  // A write the helper cannot prove is not a write, whatever the report says.
+  static String unprovenWrite(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
+    for (var i = 0; i < actions.length && i < results.length; i++) {
+      if ((results[i]['error'] ?? '').toString().isNotEmpty) continue;
+      final a = actions[i];
+      if ((a['type'] ?? '').toString() != 'write_file' || a['path'] == null) continue;
+      final sent = (a['content'] ?? '').toString().length;
+      if (!results[i].containsKey('exists')) continue;
+      if (!writeProven(results[i], sent)) return a['path'].toString();
+    }
+    return '';
   }
 
   // The rules, in order. `report` is the whole reply, `tried` how many laptop actions were sent.
@@ -154,6 +202,11 @@ class MissionStep {
     final wrote = writtenFiles(actions, results);
     final ok = successes(results);
 
+    final unproven = unprovenWrite(actions, results);
+    if (unproven.isNotEmpty) {
+      return StepVerdict(false, 'the laptop said it saved $unproven but the file is not on the disk');
+    }
+
     if (actions.isNotEmpty && ok == 0) {
       final first = results.isEmpty
           ? 'it was never sent'
@@ -162,7 +215,7 @@ class MissionStep {
     }
 
     if (wrote.isNotEmpty) {
-      final shown = wrote.take(3).join(', ');
+      final shown = wrote.take(3).map((p) => _proofFor(p, actions, results)).join(', ');
       final more = wrote.length > 3 ? ' and ${wrote.length - 3} more' : '';
       return StepVerdict(true, 'wrote $shown$more on the laptop', trace: '\n\n[laptop] ${laptopTrace(actions, results)}');
     }

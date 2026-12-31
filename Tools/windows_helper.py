@@ -24,6 +24,7 @@ Never share that key or put it in an AI chat.
 """
 import argparse
 import base64
+import hashlib
 import hmac
 import io
 import ipaddress
@@ -337,6 +338,16 @@ def describe(a):
     return "Unknown action"
 
 
+def _on_disk(fp):
+    """Proof that a written file really is on the disk: size and hash, measured after the write."""
+    try:
+        with open(fp, "rb") as f:
+            data = f.read()
+        return {"exists": True, "size": os.path.getsize(fp), "sha256": hashlib.sha256(data).hexdigest()}
+    except Exception as e:
+        return {"exists": False, "error": str(e)}
+
+
 def safe_path(p):
     """Turn a relative path into a real path inside WORK, or None when it tries to leave it."""
     if not isinstance(p, str) or not p or len(p) > 200 or ":" in p or p.startswith(("/", "\\")):
@@ -504,7 +515,8 @@ def do_action(a):
         os.makedirs(os.path.dirname(fp), exist_ok=True)
         with open(fp, "w", encoding="utf-8", newline="\n") as f:
             f.write(a["content"])
-        return {"ok": True, "saved": fp, "characters": len(a["content"])}
+        # Read it back from disk: "ok" is a claim, the size and hash are evidence.
+        return dict({"ok": True, "saved": fp, "characters": len(a["content"])}, **_on_disk(fp))
     if t == "write_files":
         saved = []
         for f in a["files"]:
@@ -513,7 +525,7 @@ def do_action(a):
             with open(fp, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(f["content"])
             saved.append(f["path"])
-        return {"ok": True, "saved": saved, "folder": WORK}
+        return {"ok": True, "saved": saved, "folder": WORK, "files": [dict({"path": p}, **_on_disk(safe_path(p))) for p in saved]}
     if t == "reveal":
         # The owner asked for the work to be visible: open the folder the files went into.
         fp = WORK if a.get("path") in (None, "") else safe_path(a["path"])

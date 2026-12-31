@@ -269,6 +269,44 @@ Remaining work: none
   );
   h.t('the step line shows where the file really is', real.line.contains(r'C:\Users\me\VisionWork'), real.line);
 
+
+  h.group('Mission step: a write needs proof from the disk');
+  h.t('a file with a size is proven', MissionStep.writeProven({'exists': true, 'size': 12}, 12));
+  h.t('a missing file is not proven', !MissionStep.writeProven({'exists': false}, 12));
+  h.t('no size is not proven', !MissionStep.writeProven({'ok': true, 'saved': r'C:\x.md'}, 12));
+  h.t('an empty file for real content is not proven', !MissionStep.writeProven({'exists': true, 'size': 0}, 40));
+  h.t('an empty write may be zero bytes', MissionStep.writeProven({'exists': true, 'size': 0}, 0));
+  h.t('the proof line has the path, the size and the hash',
+      MissionStep.proofLine(r'C:\Users\me\VisionWork\a.md', {'size': 812, 'sha256': 'abcdef1234567890ffff'})
+          .contains(r'C:\Users\me\VisionWork\a.md (812 bytes, sha256 abcdef123456'),
+      MissionStep.proofLine(r'C:\Users\me\VisionWork\a.md', {'size': 812, 'sha256': 'abcdef1234567890ffff'}));
+  h.t('a size without a hash still reads', MissionStep.proofLine('a.md', {'size': 3}) == 'a.md (3 bytes)',
+      MissionStep.proofLine('a.md', {'size': 3}));
+  h.t('no measurements means just the path', MissionStep.proofLine('a.md', const {}) == 'a.md');
+  final lied = MissionStep.verdict(
+    prompt: 'Write specs/a.md',
+    report: honest,
+    actions: [
+      {'type': 'write_file', 'path': 'specs/a.md', 'content': 'hello'}
+    ],
+    results: [
+      {'ok': true, 'exists': false}
+    ],
+  );
+  h.t('a write the laptop cannot prove fails the step', !lied.ok, lied.line);
+  h.t('and the reason says it is not on the disk', lied.line.contains('not on the disk'), lied.line);
+  final honestWrite = MissionStep.verdict(
+    prompt: 'Write specs/a.md',
+    report: honest,
+    actions: [
+      {'type': 'write_file', 'path': 'specs/a.md', 'content': 'hello'}
+    ],
+    results: [
+      {'ok': true, 'exists': true, 'size': 5, 'sha256': 'aaaabbbbccccdddd', 'saved': r'C:\W\specs\a.md'}
+    ],
+  );
+  h.t('a proven write completes the step', honestWrite.ok, honestWrite.line);
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
