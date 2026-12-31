@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'audit.dart';
 import 'helper_client.dart';
+import 'network_diagnosis.dart';
 import 'helper_store.dart';
 import 'vision_ui.dart';
 
@@ -72,6 +73,20 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
     super.dispose();
   }
 
+  // A first try gives up after 10s. A phone on a weak Wi-Fi link needs longer, and "try again
+  // slowly" is a different question from "try again".
+  Duration attemptTimeout = const Duration(seconds: 10);
+
+  Future<void> _connectPatiently() async {
+    attemptTimeout = const Duration(seconds: 30);
+    setState(() => status = 'Connecting again, allowing 30s…');
+    try {
+      await _connect();
+    } finally {
+      attemptTimeout = const Duration(seconds: 10);
+    }
+  }
+
   Future<void> _connect({bool remember = true}) async {
     final base = HelperClient.parseBase(urlCtl.text);
     if (base == null) {
@@ -89,7 +104,7 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
       status = 'Connecting…';
     });
     client?.dispose();
-    client = HelperClient(base, key);
+    client = HelperClient(base, key, timeout: attemptTimeout);
     try {
       final c = await client!.capabilitiesOrLegacy();
       var s = <HelperSession>[];
@@ -134,12 +149,13 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
                 : 'Connected to ${link.label}';
       });
     } on HelperException catch (e) {
+      final why = await NetworkDiagnosis.explain(host: base.host);
       if (mounted) {
         setState(() {
           busy = false;
           caps = null;
           status = '';
-          error = '${e.toString()}\n\n${_nextStep(e)}';
+          error = '${e.toString()}\n\n${_nextStep(e)}\n\nWhat this phone can see: ${why.cause}.\n${why.action}';
         });
       }
     }
@@ -295,6 +311,12 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
                 icon: busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link),
                 label: const Text('Connect'),
               ),
+              if (error != null)
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _connectPatiently,
+                  icon: const Icon(Icons.hourglass_bottom),
+                  label: const Text('Try again, 30s'),
+                ),
               if (saved != null)
                 OutlinedButton.icon(
                   onPressed: busy ? null : _forget,

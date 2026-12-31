@@ -13,6 +13,7 @@ import 'sandbox_runner_test.dart' as sandboxRunner;
 import 'agent_registry_test.dart' as registry;
 import 'agent_test.dart' as agent;
 import 'mission_preflight_test.dart' as preflight;
+import 'network_diagnosis_test.dart' as network;
 import 'mission_step_test.dart' as missionStep;
 import 'distill_test.dart' as distill;
 import 'store_test.dart' as stores;
@@ -36,6 +37,7 @@ Future<void> main() async {
   await agent.run(h);
   await missionStep.run(h);
   await preflight.run(h);
+  await network.run(h);
   await distill.run(h);
   await stores.run(h);
   h.report();
