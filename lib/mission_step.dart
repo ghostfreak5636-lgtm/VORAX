@@ -178,6 +178,15 @@ class MissionStep {
     return path;
   }
 
+  // "C:\Users\me\VisionWork\specs\a.md" -> "specs/a.md". The helper only accepts relative
+  // paths inside VisionWork, so a full path from the step line has to be cut back down.
+  static String relativeToWork(String path) {
+    final p = path.replaceAll('\\', '/');
+    final i = p.indexOf('VisionWork/');
+    if (i < 0) return p.replaceFirst(RegExp(r'^/+'), '');
+    return p.substring(i + 'VisionWork/'.length);
+  }
+
   // A write the helper cannot prove is not a write, whatever the report says.
   static String unprovenWrite(List<Map<String, dynamic>> actions, List<Map<String, dynamic>> results) {
     for (var i = 0; i < actions.length && i < results.length; i++) {

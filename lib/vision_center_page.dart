@@ -416,6 +416,21 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     final r = await runComputer(link.address, link.key, {'type': 'reveal'}, () async => true);
     if (!mounted) return;
     final err = (r['error'] ?? '').toString();
+    if (err.isNotEmpty && err.contains('unknown action')) {
+      // A helper from before the reveal action. Opening a written file still puts something on
+      // the screen, and the folder comes with it in Explorer.
+      final first = proved.keys.isEmpty ? '' : MissionStep.relativeToWork(proved.keys.first);
+      if (first.isNotEmpty) {
+        final o = await runComputer(link.address, link.key, {'type': 'open_file', 'path': first}, () async => true);
+        final oerr = (o['error'] ?? '').toString();
+        if (!mounted) return;
+        if (oerr.isEmpty) {
+          setState(() => status = 'Your helper is older than this app, so it opened $first instead of the '
+              'folder. Re-download the helper from the Laptop tab to get the folder button.');
+          return;
+        }
+      }
+    }
     setState(() {
       status = err.isEmpty
           ? 'Opened ${(r['opened'] ?? 'VisionWork').toString()} on the laptop.'

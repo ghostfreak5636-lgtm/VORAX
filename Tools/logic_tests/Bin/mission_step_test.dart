@@ -307,6 +307,17 @@ Remaining work: none
   );
   h.t('a proven write completes the step', honestWrite.ok, honestWrite.line);
 
+
+  h.group('Mission step: cutting a full path back to VisionWork');
+  h.t('a windows path loses the prefix',
+      MissionStep.relativeToWork(r'C:\Users\me\VisionWork\specs\a.md') == 'specs/a.md',
+      MissionStep.relativeToWork(r'C:\Users\me\VisionWork\specs\a.md'));
+  h.t('a forward slash path works too',
+      MissionStep.relativeToWork('VisionWork/specs/a.md') == 'specs/a.md',
+      MissionStep.relativeToWork('VisionWork/specs/a.md'));
+  h.t('an already relative path is untouched', MissionStep.relativeToWork('specs/a.md') == 'specs/a.md');
+  h.t('a bare name is untouched', MissionStep.relativeToWork('a.md') == 'a.md');
+
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
