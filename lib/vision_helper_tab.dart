@@ -398,6 +398,30 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
                   ]),
                 ),
             ],
+            if (caps != null && !caps!.legacy && !caps!.has('reveal_written_files'))
+              Container(
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('The laptop is running an older helper', style: Theme.of(context).textTheme.labelLarge),
+                  const SizedBox(height: 4),
+                  Text(
+                    'It can still write files, and Vision now proves each write by reading the file back. '
+                    'What it cannot do: open the VisionWork folder on the laptop, and report its own size and hash. '
+                    'Replace windows_helper.py on the laptop and press Connect again to get both.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 6),
+                  const SelectableText(
+                    'github.com/ghostfreak5636-lgtm/VORAX/blob/fix/windows-helper-protocol/Tools/windows_helper.py',
+                    style: TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  ),
+                ]),
+              ),
             if (caps != null && caps!.legacy)
         Container(
           margin: const EdgeInsets.only(top: 8),

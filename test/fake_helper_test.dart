@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:ai_coder/diagnostics.dart';
 import 'package:ai_coder/helper_client.dart';
+import 'package:ai_coder/laptop_bridge.dart';
+import 'package:ai_coder/mission_step.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 // THE PHONE WE CANNOT HOLD.
@@ -18,12 +20,14 @@ class FakeHelper {
 
   FakeHelper(this.process, this.port, this.key, this.work);
 
-  static Future<FakeHelper> start({bool legacy = false}) async {
+  static Future<FakeHelper> start({bool legacy = false, bool noProof = false, bool lie = false}) async {
     final p = await Process.start('python3', [
       'Tools/fake_helper.py',
       '--port',
       '0',
       if (legacy) '--legacy',
+      if (noProof) '--no-proof',
+      if (lie) '--lie',
     ]);
     final line = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).first
         .timeout(const Duration(seconds: 10));
@@ -158,6 +162,61 @@ void main() {
       final report = Diagnostics.report(checks);
       expect(report, contains('WHAT IS WRONG'));
       expect(report, contains('re-download'));
+    } finally {
+      c.dispose();
+      await old.stop();
+    }
+  });
+
+  // THE OWNER'S OWN HELPER: features 4, says "saved", never says size or hash. The app must prove
+  // the write itself, by reading the file back and comparing it.
+  test('a write from an old helper is proven by reading it back', () async {
+    final old = await FakeHelper.start(noProof: true);
+    try {
+      final r = await runComputer(old.base.toString(), old.key, {
+        'type': 'write_file',
+        'path': 'specs/readback.md',
+        'content': '# read back\n',
+      }, () async => true);
+      expect(r['error'], isNull, reason: '${r['error']}');
+      expect(r['verified_by'], 'read-back');
+      expect(r['exists'], isTrue);
+      expect(r['size'], utf8.encode('# read back\n').length);
+      expect((r['sha256'] as String).length, 64);
+      expect(MissionStep.writeProven(r, 12), isTrue);
+      expect(MissionStep.proofLine('specs/readback.md', r), contains('read back by Vision'));
+      expect(File('${old.work}/specs/readback.md').readAsStringSync(), '# read back\n');
+    } finally {
+      await old.stop();
+    }
+  });
+
+  test('a helper that says saved and writes nothing is caught by the read back', () async {
+    final liar = await FakeHelper.start(lie: true);
+    try {
+      final r = await runComputer(liar.base.toString(), liar.key, {
+        'type': 'write_file',
+        'path': 'specs/never.md',
+        'content': 'this never lands',
+      }, () async => true);
+      expect((r['error'] ?? '').toString(), contains('did not match'), reason: '${r}');
+      expect(MissionStep.writeProven(r, 18), isFalse);
+      expect(File('${liar.work}/specs/never.md').existsSync(), isFalse);
+    } finally {
+      await liar.stop();
+    }
+  });
+
+  test('diagnostics pass an old helper by reading the write back, and say it is old', () async {
+    final old = await FakeHelper.start(noProof: true);
+    final c = HelperClient(old.base, old.key, timeout: const Duration(seconds: 5));
+    try {
+      final checks = await Diagnostics.helperChecks(c);
+      final write = checks.firstWhere((x) => x.name.contains('writes a file'));
+      expect(write.ok, isTrue, reason: write.detail);
+      expect(write.detail, contains('reading it back'));
+      final resources = checks.firstWhere((x) => x.name.contains('resources'));
+      expect(resources.detail, contains('older'));
     } finally {
       c.dispose();
       await old.stop();

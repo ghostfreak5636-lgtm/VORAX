@@ -63,13 +63,20 @@ class Diagnostics {
         final res = r.result ?? const {};
         final size = res['size'];
         final exists = res['exists'] == true;
-        out.add(CheckResult(
-          'writes a file and proves it is on disk',
-          r.status == 'done' && exists && size is int && size > 0,
-          r.status != 'done'
-              ? 'status ${r.status}: ${res['error'] ?? 'no reason given'}'
-              : '${res['saved'] ?? '?'} ($size bytes, sha256 ${_short(res['sha256'])})',
-        ));
+        var proved = r.status == 'done' && exists && size is int && size > 0;
+        var detail = r.status != 'done'
+            ? 'status ${r.status}: ${res['error'] ?? 'no reason given'}'
+            : '${res['saved'] ?? '?'} ($size bytes, sha256 ${_short(res['sha256'])})';
+        if (r.status == 'done' && !proved) {
+          // The helper did not prove it. Vision can: read the file back and compare.
+          final back = await _readBack(client, session, 'diagnostics/probe.md', body);
+          proved = back == true;
+          detail = back == true
+              ? '${res['saved'] ?? '?'} — proved by Vision reading it back (this helper is older and '
+                  'reports no size or hash)'
+              : 'the helper said it saved the file, but reading it back did not match what was sent';
+        }
+        out.add(CheckResult('writes a file and proves it is on disk', proved, detail));
       } on HelperException catch (e) {
         out.add(CheckResult('writes a file and proves it is on disk', false, e.message));
       }
@@ -80,9 +87,24 @@ class Diagnostics {
       out.add(CheckResult('reports the laptop resources', true,
           'work folder: ${r['work_folder'] ?? r['folder'] ?? 'not reported'}'));
     } on HelperException catch (e) {
-      out.add(CheckResult('reports the laptop resources', false, e.message));
+      out.add(CheckResult('reports the laptop resources', false,
+          e.message.contains('404') ? 'this helper is older than the app and has no resources report' : e.message));
     }
     return out;
+  }
+
+  // The same proof the app uses before it trusts a write: read it back and compare.
+  static Future<bool?> _readBack(HelperClient client, String session, String path, String body) async {
+    try {
+      final id = await client.request(session, {'type': 'read_file', 'path': path});
+      await client.approve(session, id);
+      final r = await client.waitForResult(session, id,
+          limit: const Duration(seconds: 20), interval: const Duration(milliseconds: 300));
+      final got = r.result?['content'];
+      return got is String && got == body;
+    } on HelperException {
+      return false;
+    }
   }
 
   static String _short(Object? hash) {

@@ -139,8 +139,9 @@ class MissionStep {
     final size = result['size'];
     final hash = (result['sha256'] ?? '').toString();
     final short = hash.length > 12 ? hash.substring(0, 12) : hash;
-    if (size is int && short.isNotEmpty) return '$path ($size bytes, sha256 $short…)';
-    if (size is int) return '$path ($size bytes)';
+    final how = result['verified_by'] == 'read-back' ? ' · read back by Vision' : '';
+    if (size is int && short.isNotEmpty) return '$path ($size bytes, sha256 $short…$how)';
+    if (size is int) return '$path ($size bytes$how)';
     return path;
   }
 

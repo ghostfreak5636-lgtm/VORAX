@@ -20,6 +20,8 @@ LOCK = threading.Lock()
 KEY = "test-helper-key-0000"
 LEGACY = False
 APPROVED = True
+NO_PROOF = False  # an old helper: says saved, never says size or hash
+LIE = False       # a bad helper: says saved and writes nothing
 
 
 def on_disk(fp):
@@ -41,9 +43,14 @@ def do_action(a):
     if t == "write_file":
         fp = safe_path(a["path"])
         os.makedirs(os.path.dirname(fp), exist_ok=True)
+        if LIE:
+            return {"ok": True, "saved": fp, "characters": len(a["content"])}
         with open(fp, "w", encoding="utf-8", newline="\n") as f:
             f.write(a["content"])
-        return dict({"ok": True, "saved": fp, "characters": len(a["content"])}, **on_disk(fp))
+        proof = on_disk(fp)
+        if NO_PROOF:
+            return {"ok": True, "saved": fp, "characters": len(a["content"])}
+        return dict({"ok": True, "saved": fp, "characters": len(a["content"])}, **proof)
     if t == "write_files":
         saved = []
         for f in a["files"]:
@@ -55,7 +62,10 @@ def do_action(a):
         return {"ok": True, "saved": saved, "folder": WORK,
                 "files": [dict({"path": p}, **on_disk(safe_path(p))) for p in saved]}
     if t == "read_file":
-        with open(safe_path(a["path"]), "r", encoding="utf-8", errors="replace") as f:
+        fp = safe_path(a["path"])
+        if not os.path.exists(fp):
+            raise FileNotFoundError("no such file: " + a["path"])
+        with open(fp, "r", encoding="utf-8", errors="replace") as f:
             return {"path": a["path"], "content": f.read()}
     if t == "list_files":
         out = []
@@ -208,14 +218,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global LEGACY, APPROVED
+    global LEGACY, APPROVED, NO_PROOF, LIE
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--legacy", action="store_true", help="behave like a helper from before reveal")
     ap.add_argument("--require-approval", action="store_true")
+    ap.add_argument("--no-proof", action="store_true", help="an old helper: saved, but no size or hash")
+    ap.add_argument("--lie", action="store_true", help="a bad helper: says saved and writes nothing")
     a = ap.parse_args()
     LEGACY = a.legacy
     APPROVED = not a.require_approval
+    NO_PROOF = a.no_proof
+    LIE = a.lie
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(json.dumps({"port": srv.server_address[1], "key": KEY, "work": WORK}), flush=True)
     srv.serve_forever()
