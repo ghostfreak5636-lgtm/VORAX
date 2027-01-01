@@ -27,5 +27,6 @@ const missionComputerNote = '\n\nYou can use the owner\'s Windows laptop. Every 
 // The same note with the block already written out for this task's file. A weak model copies a
 // finished block; it invents nothing from a description of one.
 String missionComputerNoteFor(String path) => '$missionComputerNote\n'
-    'For this task, end your reply with exactly this block, with your text inside "content":\n'
+    'For this task, start your reply with exactly this block, with your text inside "content". '
+    'The headings go after it, so a reply that is cut short still carries the file:\n'
     '```computer\n{"type":"write_file","path":"$path","content":"<the whole file here>"}\n```\n';

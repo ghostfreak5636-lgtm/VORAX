@@ -271,9 +271,11 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
                 final proof = err.isEmpty && MissionStep.writeProven(res, content.length)
                     ? ' Its report is at ${MissionStep.proofLine(MissionStep.savedPath(res, reportAt), res)}.'
                     : '';
+                final broken = MissionStep.unreadableBlocks(body) + MissionStep.unreadableBlocks(second);
                 v = StepVerdict(
                   false,
-                  'the agent never wrote $path${remaining.isEmpty ? '' : ' (it says: "$remaining")'}.$proof',
+                  'the agent never wrote $path${remaining.isEmpty ? '' : ' (it says: "$remaining")'}.'
+                  '${broken > 0 ? ' It did send $broken block(s) that could not be read.' : ''}$proof',
                 );
               }
             }

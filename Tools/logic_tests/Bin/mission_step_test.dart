@@ -398,4 +398,22 @@ Write complete integrated spec combining all five documents into specs/shorter-u
   h.t('the block is a computer block', pointed.contains('```computer') && pointed.contains('"type":"write_file"'));
   h.t('the note says a sentence is not a tool call', pointed.contains('A sentence about a tool is not a tool call'));
   h.t('the generic note still warns about screenshots', missionComputerNote.contains('screenshot'));
+  h.t('the block is asked for first, not last', pointed.contains('start your reply with exactly this block'));
+
+  h.group('Blocks: a document inside JSON is still an instruction');
+  const clean = '```computer\n{"type":"write_file","path":"specs/a.md","content":"one line"}\n```';
+  h.t('a tidy block is read', MissionStep.computerActions(clean).length == 1);
+  // What a model actually sends when the content is a document: real line breaks in the string.
+  const realBreaks = '```computer\n{"type":"write_file","path":"specs/shorter-uploader.md","content":"# Spec\n\n## Scope\n- item one\n- item two"}\n```';
+  final fixed = MissionStep.computerActions(realBreaks);
+  h.t('a block with real line breaks is read', fixed.length == 1, '${fixed.length}');
+  h.t('the path survives', fixed.isNotEmpty && fixed.first['path'] == 'specs/shorter-uploader.md', '${fixed.isNotEmpty ? fixed.first['path'] : ''}');
+  h.t('the whole document survives', fixed.isNotEmpty && '${fixed.first['content']}'.contains('- item two'), '${fixed.isNotEmpty ? fixed.first['content'] : ''}');
+  h.t('nothing is reported unreadable', MissionStep.unreadableBlocks(realBreaks) == 0, '${MissionStep.unreadableBlocks(realBreaks)}');
+  // A block with an unescaped quote in the text: no JSON parser will take this one.
+  const quoted = '```computer\n{"type":"write_file","path":"specs/b.md","content":"he said "stop" and left"}\n```';
+  final q = MissionStep.computerActions(quoted);
+  h.t('a block with an unescaped quote still yields the file', q.length == 1 && '${q.first['content']}'.contains('stop'), q.isEmpty ? 'none' : '${q.first['content']}');
+  h.t('rubbish is still not an action', MissionStep.computerActions('```computer\nnot json at all\n```').isEmpty);
+  h.t('a reply with no block has nothing to read', MissionStep.computerActions('just words').isEmpty);
 }

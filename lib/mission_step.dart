@@ -36,16 +36,88 @@ class MissionStep {
   static List<Map<String, dynamic>> computerActions(String reply) {
     final out = <Map<String, dynamic>>[];
     for (final m in _block.allMatches(reply)) {
-      final raw = m.group(1)!.trim();
-      if (raw.isEmpty) continue;
-      try {
-        final j = jsonDecode(raw);
-        if (j is Map) out.add(Map<String, dynamic>.from(j));
-      } catch (_) {
-        // A broken block is not an action. The verdict below will say nothing was done.
-      }
+      final action = _readBlock(m.group(1)!);
+      if (action != null) out.add(action);
     }
     return out;
+  }
+
+  // A block that arrived but could not be read. Kept separate from "no block" so the failure line
+  // can tell the owner which of the two happened instead of blaming the agent for both.
+  static int unreadableBlocks(String reply) =>
+      _block.allMatches(reply).where((m) => _readBlock(m.group(1)!) == null).length;
+
+  // A model writing a document into JSON puts real line breaks inside the string, and jsonDecode
+  // rejects the whole block. That is not a refusal to act: the file is right there in the reply.
+  static Map<String, dynamic>? _readBlock(String raw) {
+    final body = raw.trim();
+    if (body.isEmpty) return null;
+    for (final candidate in [body, _escapeControls(body)]) {
+      try {
+        final j = jsonDecode(candidate);
+        if (j is Map) return Map<String, dynamic>.from(j);
+      } catch (_) {
+        // try the next form
+      }
+    }
+    return _loose(body);
+  }
+
+  static String _escapeControls(String raw) {
+    final b = StringBuffer();
+    var inStr = false, esc = false;
+    for (final r in raw.runes) {
+      final c = String.fromCharCode(r);
+      if (inStr) {
+        if (esc) {
+          b.write(c);
+          esc = false;
+        } else if (c == r'\') {
+          b.write(c);
+          esc = true;
+        } else if (c == '"') {
+          b.write(c);
+          inStr = false;
+        } else if (c == '\n') {
+          b.write(r'\n');
+        } else if (c == '\r') {
+          b.write(r'\r');
+        } else if (c == '\t') {
+          b.write(r'\t');
+        } else {
+          b.write(c);
+        }
+      } else {
+        if (c == '"') inStr = true;
+        b.write(c);
+      }
+    }
+    return b.toString();
+  }
+
+  // Last resort: take the fields out by hand. A write_file block that the parser can read by
+  // position is still a real instruction to write a real file.
+  static final RegExp _typeRx = RegExp(r'"type"\s*:\s*"([a-z_]+)"');
+  static final RegExp _pathRx = RegExp(r'"path"\s*:\s*"([^"]*)"');
+
+  static Map<String, dynamic>? _loose(String body) {
+    final type = _typeRx.firstMatch(body)?.group(1);
+    if (type == null) return null;
+    final path = _pathRx.firstMatch(body)?.group(1) ?? '';
+    if (type == 'write_file' || type == 'write_files') {
+      final start = body.indexOf('"content"');
+      if (start < 0) return null;
+      final open = body.indexOf('"', start + 9);
+      final close = body.lastIndexOf('"');
+      if (open < 0 || close <= open) return null;
+      var content = body.substring(open + 1, close);
+      content = content.replaceAll(r'\n', '\n').replaceAll(r'\"', '"').replaceAll(r'\t', '\t');
+      return {'type': 'write_file', 'path': path, 'content': content};
+    }
+    if (type == 'read_file' || type == 'list_files' || type == 'open_file' || type == 'reveal') {
+      return {'type': type, 'path': path};
+    }
+    return null;
   }
 
   static String stripBlocks(String reply) => reply.replaceAll(_block, '').trim();
