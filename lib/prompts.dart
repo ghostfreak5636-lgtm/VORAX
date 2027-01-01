@@ -19,4 +19,13 @@ const missionComputerNote = '\n\nYou can use the owner\'s Windows laptop. Every 
     'To see what exists: list_files {}. To open a written file for the owner: open_file {"path":"specs/uploader.md"}.\n'
     'A screenshot only shows the screen. It is not the work and it never finishes a step that must produce a file, '
     'unless the step explicitly asks you to look at the screen. Do not send a screenshot to appear busy.\n'
+    'A sentence about a tool is not a tool call. If you are about to write "the write is pending", '
+    '"I need a successful tool execution", or "I will save this next", stop and send the block instead: '
+    'the block is the only thing that moves the laptop.\n'
     'Never claim an action happened unless you have its result.';
+
+// The same note with the block already written out for this task's file. A weak model copies a
+// finished block; it invents nothing from a description of one.
+String missionComputerNoteFor(String path) => '$missionComputerNote\n'
+    'For this task, end your reply with exactly this block, with your text inside "content":\n'
+    '```computer\n{"type":"write_file","path":"$path","content":"<the whole file here>"}\n```\n';

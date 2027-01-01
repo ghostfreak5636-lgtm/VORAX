@@ -25,6 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 import 'native_bridge.dart';
 import 'call_page.dart';
+import 'remote_page.dart';
 import 'local_models_page.dart';
 import 'smart_routing_page.dart';
 import 'vision_center_page.dart';
@@ -3034,6 +3035,11 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.desktop_windows_outlined),
+            tooltip: 'Laptop remote',
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RemotePage())),
+          ),
           IconButton(
             icon: const Icon(Icons.call),
             tooltip: 'Offline call',

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../lib/mission_step.dart';
 import 'harness.dart';
+import '../lib/prompts.dart';
 
 // The owner ran a five-step mission, the screen said 5 of 5 completed, and the laptop was empty
 // because every step's only visible line was "none". These rules decide from evidence, so a step
@@ -390,4 +391,11 @@ Write complete integrated spec combining all five documents into specs/shorter-u
   h.t('a json action round trip keeps its content',
       jsonEncode(MissionStep.computerActions('```computer\n{"type":"write_file","path":"a.md","content":"hi"}\n```').first)
           .contains('"content":"hi"'));
+
+  h.group('Prompts: the block a weak worker can copy');
+  final pointed = missionComputerNoteFor('specs/shorter-uploader.md');
+  h.t('the ready block names the real file', pointed.contains('"path":"specs/shorter-uploader.md"'));
+  h.t('the block is a computer block', pointed.contains('```computer') && pointed.contains('"type":"write_file"'));
+  h.t('the note says a sentence is not a tool call', pointed.contains('A sentence about a tool is not a tool call'));
+  h.t('the generic note still warns about screenshots', missionComputerNote.contains('screenshot'));
 }

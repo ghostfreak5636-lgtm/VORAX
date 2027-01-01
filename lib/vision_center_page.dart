@@ -190,7 +190,7 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               worker,
               'Mission goal: $missionGoal\n\nTask: ${task.prompt}\n\n'
               'If this task must produce a file, write it with write_file. Reading a file is not producing one.\n\n'
-              '${laptop ? missionComputerNote : 'No laptop is connected, so you cannot run anything on it. Do not pretend you did.'}'
+              '${laptop ? missionComputerNoteFor(MissionStep.fallbackPath(task.prompt, task.title)) : 'No laptop is connected, so you cannot run anything on it. Do not pretend you did.'}'
               '\n$_reportContract',
             );
             var body = text;
