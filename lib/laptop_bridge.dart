@@ -16,8 +16,9 @@ Future<Map<String, dynamic>> runComputer(String url, String key, Map<String, dyn
     final id = jsonDecode(r.body)['id'];
     // The owner approves right here in Vision (one tap), so the laptop's web page is not needed.
     final yes = await ask();
-    await http.post(Uri.parse('$base/${yes ? 'approve' : 'deny'}/$id'), headers: h).timeout(const Duration(seconds: 15));
+    final verdict = await _tell(base, h, yes, id);
     if (!yes) return {'error': 'the user denied it'};
+    if (verdict.error.isNotEmpty) return {'error': verdict.error};
     final result = await _awaitResult(base, h, id);
     if ((result['error'] ?? '').toString().isNotEmpty) return result;
     return await _withProof(base, h, action, result);
@@ -92,4 +93,28 @@ Future<Map<String, dynamic>> _readBack(String base, Map<String, String> h, Strin
   } catch (e) {
     return {'error': 'read back failed: $e'};
   }
+}
+
+// SAYING YES HAS TO REACH THE LAPTOP.
+// An older helper may not have /approve at all, and then the phone's tap goes nowhere and the app
+// waits for a result that will never come. Ask, and if the answer is a refusal, say so at once.
+Future<({int status, String error})> _tell(String base, Map<String, String> h, bool yes, Object? id) async {
+  final verb = yes ? 'approve' : 'deny';
+  final routes = ['$base/$verb/$id', '$base/request/$id/$verb'];
+  for (final url in routes) {
+    try {
+      final r = await http.post(Uri.parse(url), headers: h).timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200) return (status: 200, error: '');
+      if (r.statusCode != 404) {
+        return (status: r.statusCode, error: 'the laptop answered $url with ${r.statusCode}: ${r.body}');
+      }
+    } catch (e) {
+      return (status: 0, error: 'could not tell the laptop: $e');
+    }
+  }
+  return (
+    status: 404,
+    error: 'the laptop did not accept the approval: its helper is older than this app, so nothing '
+        'runs from the phone. Approve on the laptop page ($base/ui) or replace windows_helper.py.',
+  );
 }

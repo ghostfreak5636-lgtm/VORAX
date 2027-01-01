@@ -7,6 +7,7 @@ import '../lib/sandbox.dart';
 import '../lib/sandbox_store.dart';
 import '../lib/schedule_engine.dart';
 import 'harness.dart';
+import '../lib/models.dart';
 
 // Saved projects and the overnight sweep. Both are storage plus rules, so both can be checked
 // without a phone: what survives, what is dropped, and what is never claimed.
@@ -102,4 +103,18 @@ Future<void> run(Harness h) async {
   h.t('the fallback is marked old', fallback.legacy);
   h.t('the fallback claims no sessions', !fallback.supportsSessions);
   h.t('the fallback claims no file operations', !fallback.supportsFileOps);
+
+  h.group('Threads: order that does not shuffle');
+  Thread thread(String id, int at) => Thread(id, 'chat $id', 'p', [], updatedAt: at);
+  final list = [thread('a', 10), thread('b', 30), thread('c', 20)];
+  final ordered = Thread.ordered(list, 'a');
+  h.t('the open chat is first', ordered.first.id == 'a', ordered.map((t) => t.id).join(','));
+  h.t('the rest are newest first', ordered.map((t) => t.id).skip(1).join(',') == 'b,c', ordered.map((t) => t.id).join(','));
+  h.t('the saved list is not changed', list.map((t) => t.id).join(',') == 'a,b,c', list.map((t) => t.id).join(','));
+  final ties = Thread.ordered([thread('x', 5), thread('y', 5), thread('z', 5)], null);
+  h.t('equal times keep their order', ties.map((t) => t.id).join(',') == 'x,y,z', ties.map((t) => t.id).join(','));
+  final old = Thread.fromJson({'id': 'q', 'title': 't', 'providerName': 'p', 'msgs': []});
+  h.t('a chat saved before this change still loads', old.updatedAt == 0 && old.id == 'q');
+  final round = Thread.fromJson(thread('r', 99).toJson());
+  h.t('the time survives a save and a load', round.updatedAt == 99, '${round.updatedAt}');
 }

@@ -97,12 +97,14 @@ class Paste {
 class Thread {
   String id, title, providerName;
   List<Msg> msgs;
-  Thread(this.id, this.title, this.providerName, this.msgs);
+  int updatedAt;
+  Thread(this.id, this.title, this.providerName, this.msgs, {this.updatedAt = 0});
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
         'providerName': providerName,
+        'updatedAt': updatedAt,
         'msgs': msgs.map((m) => m.toJson()).toList(),
       };
 
@@ -111,5 +113,21 @@ class Thread {
         (t['title'] ?? 'New chat').toString(),
         (t['providerName'] ?? '').toString(),
         ((t['msgs'] as List?) ?? const []).map((m) => Msg.fromJson(Map<String, dynamic>.from(m as Map))).toList(),
+        updatedAt: (t['updatedAt'] as num?)?.toInt() ?? 0,
       );
+
+  // Most recently used first, the open chat always on top, and a chat that is already open does not
+  // jump while it is being read. Ties keep the order they were saved in, so nothing shuffles.
+  static List<Thread> ordered(List<Thread> threads, String? open) {
+    final index = {for (var i = 0; i < threads.length; i++) threads[i].id: i};
+    final out = List<Thread>.of(threads);
+    out.sort((a, b) {
+      if (a.id == open && b.id != open) return -1;
+      if (b.id == open && a.id != open) return 1;
+      final byTime = b.updatedAt.compareTo(a.updatedAt);
+      if (byTime != 0) return byTime;
+      return index[a.id]!.compareTo(index[b.id]!);
+    });
+    return out;
+  }
 }

@@ -298,26 +298,59 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   Future<String> _ask(String agent, String message) =>
       AgentRunner.ask(agent, message, action: 'mission_task');
 
-  // A mission may drive the laptop, but every action still waits for the owner's tap.
+  // A mission may drive the laptop, and every action waits for the owner's tap unless the owner has
+  // already said "the rest of this mission". Approving seven actions one tap at a time is not
+  // supervision, it is a queue.
   Future<Map<String, dynamic>> _onLaptop(Map<String, dynamic> action) async {
     final link = await HelperStore.load();
     if (link == null) return {'error': 'no laptop is connected'};
     final what = _describe(action);
     if (!mounted) return {'error': 'the mission screen was closed before this could be approved'};
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Let the mission use the laptop?'),
-        content: Text(what, maxLines: 6, overflow: TextOverflow.ellipsis),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
-        ],
-      ),
-    );
-    if (yes != true) return {'error': 'the owner denied it'};
-    return runComputer(link.address, link.key, action, () async => true);
+    if (!_allowAll) {
+      var rest = false;
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (c) => StatefulBuilder(
+          builder: (c, setLocal) => AlertDialog(
+            title: const Text('Let the mission use the laptop?'),
+            content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(what, maxLines: 6, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 8),
+              Row(children: [
+                Checkbox(value: rest, onChanged: (v) => setLocal(() => rest = v ?? false)),
+                const Expanded(child: Text('Allow every laptop action in this mission')),
+              ]),
+            ]),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('No')),
+              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Allow')),
+            ],
+          ),
+        ),
+      );
+      if (yes != true) {
+        _activity.add('denied: $what');
+        return {'error': 'the owner denied it'};
+      }
+      if (rest) {
+        _allowAll = true;
+        _activity.add('the owner allowed the rest of this mission');
+      }
+    }
+    if (!mounted) return {'error': 'the mission screen was closed before this could be approved'};
+    setState(() => _activity.add('sent: $what'));
+    final res = await runComputer(link.address, link.key, action, () async => true);
+    final err = (res['error'] ?? '').toString();
+    if (mounted) {
+      setState(() => _activity.add(err.isEmpty
+          ? 'ok: $what${res['saved'] == null ? '' : ' → ${res['saved']}'}'
+          : 'failed: $err'));
+    }
+    return res;
   }
+
+  bool _allowAll = false;
+  final List<String> _activity = [];
 
   String _describe(Map<String, dynamic> a) {
     final type = (a['type'] ?? 'computer').toString();
@@ -378,6 +411,8 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
   }
 
   Future<void> _runPlan() async {
+    _allowAll = false;
+    _activity.clear();
     final p = plan;
     if (p == null || running) return;
     final goal = goalCtl.text.trim();
@@ -617,6 +652,21 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
         visionSection(context, 'Mission progress',
             note: summary == null ? null : summary.text,
             children: [
+              if (_activity.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('What the laptop is doing', style: Theme.of(context).textTheme.labelSmall),
+                    const SizedBox(height: 4),
+                    for (final line in _activity.reversed.take(6).toList().reversed)
+                      Text(line, style: const TextStyle(fontFamily: 'monospace', fontSize: 11), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ]),
+                ),
               if (e.tasks.any((t) => t.state == TaskState.failed || t.state == TaskState.blocked))
                 Padding(
                   padding: const EdgeInsets.only(top: 4, bottom: 4),

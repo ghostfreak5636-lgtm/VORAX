@@ -14,7 +14,7 @@ for name in ("safety.dart", "lessons.dart", "learning.dart", "metrics.dart"):
 # Engine modules: pure Dart (no Flutter, no plugins), so the real code runs in these tests.
 for name in ("mission_engine.dart", "model_intel.dart", "memory_engine.dart", "audit.dart",
              "sandbox.dart", "schedule_engine.dart", "personalization.dart", "multimodal.dart",
-             "helper_client.dart", "context_builder.dart", "sandbox_runner.dart", "memory_distiller.dart", "sandbox_store.dart", "overnight.dart", "helper_store.dart", "agent_transport.dart", "mission_step.dart", "agent_registry.dart", "mission_preflight.dart", "network_diagnosis.dart", "diagnostics.dart"):
+             "helper_client.dart", "context_builder.dart", "sandbox_runner.dart", "memory_distiller.dart", "sandbox_store.dart", "overnight.dart", "helper_store.dart", "agent_transport.dart", "mission_step.dart", "agent_registry.dart", "mission_preflight.dart", "network_diagnosis.dart", "diagnostics.dart", "models.dart"):
     if os.path.exists(os.path.join(lib, name)):
         wr(name, rd(name))
 # Copies left behind by earlier runs would be analysed as real code; drop them.

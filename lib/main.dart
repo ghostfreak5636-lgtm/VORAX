@@ -905,6 +905,18 @@ class _ChatPageState extends State<ChatPage> {
     await _save();
   }
 
+  // Opening a chat shows it, and puts the newest message in view instead of the top of the list.
+  void _openThread(String id) {
+    setState(() {
+      activeThread = id;
+      follow = true;
+      showDown = false;
+    });
+    _save();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _toBottom());
+    Future<void>.delayed(const Duration(milliseconds: 60), _toBottom);
+  }
+
   void _newThreadObj() {
     final t = Thread(DateTime.now().millisecondsSinceEpoch.toString(), 'New chat', activeProvider, []);
     threads.insert(0, t);
@@ -1595,6 +1607,7 @@ class _ChatPageState extends State<ChatPage> {
     stopped = false;
     follow = true;
     showDown = false;
+    thread.updatedAt = DateTime.now().millisecondsSinceEpoch;
     setState(() => busy = true);
     _toBottom();
 
@@ -2581,10 +2594,13 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> pickImage() async {
-    final f = await ImagePicker().pickImage(source: ImageSource.gallery, imageQuality: 80, maxWidth: 1600);
-    if (f == null) return;
-    final b = await f.readAsBytes();
-    setState(() => pendingImages.add('data:image/jpeg;base64,${base64Encode(b)}'));
+    final files = await ImagePicker().pickMultiImage(imageQuality: 80, maxWidth: 1600);
+    if (files.isEmpty) return;
+    final added = <String>[];
+    for (final f in files) {
+      added.add('data:image/jpeg;base64,${base64Encode(await f.readAsBytes())}');
+    }
+    setState(() => pendingImages.addAll(added));
   }
 
   // A zip is binary: reading it as text gave the AI garbage. List its files and include the small text files.
@@ -2982,7 +2998,7 @@ class _ChatPageState extends State<ChatPage> {
             Expanded(
               child: ListView(
                 children: [
-                  for (final t in threads)
+                  for (final t in Thread.ordered(threads, activeThread))
                     ListTile(
                       selected: t.id == activeThread,
                       title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -2992,8 +3008,7 @@ class _ChatPageState extends State<ChatPage> {
                         onPressed: () => deleteThread(t.id),
                       ),
                       onTap: () {
-                        setState(() => activeThread = t.id);
-                        _save();
+                        _openThread(t.id);
                         Navigator.pop(context);
                       },
                     ),

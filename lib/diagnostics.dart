@@ -95,6 +95,14 @@ class Diagnostics {
       }
     }
 
+    // The owner's complaint: "I press allow and nothing happens". Test that tap, not just the routes.
+    if (session != null && session.isNotEmpty) {
+      try {
+        out.add(await _approval(client, session));
+      } on HelperException catch (e) {
+        out.add(CheckResult('can approve from the phone', false, e.message));
+      }
+    }
     try {
       final r = await client.resources();
       out.add(CheckResult('reports the laptop resources', true,
@@ -119,6 +127,22 @@ class Diagnostics {
     } on HelperException {
       return false;
     }
+  }
+
+  // Request a read, approve it from the phone, and wait for the answer. If any leg of that is
+  // missing the owner's tap lands nowhere, so this is the check that predicts a stuck mission.
+  static Future<CheckResult> _approval(HelperClient client, String session) async {
+    final id = await client.request(session, {'type': 'list_files', 'path': '.'});
+    try {
+      await client.approve(session, id);
+    } on HelperException catch (e) {
+      return CheckResult('can approve from the phone', false,
+          'the helper refused the approval (${e.message}). Approve on the laptop page instead, or replace windows_helper.py');
+    }
+    final r = await client.waitForResult(session, id,
+        limit: const Duration(seconds: 20), interval: const Duration(milliseconds: 300));
+    if (r.status == 'done') return const CheckResult('can approve from the phone', true, 'yes');
+    return CheckResult('can approve from the phone', false, 'the action was approved but the result was ${r.status}');
   }
 
   static String _short(Object? hash) {
