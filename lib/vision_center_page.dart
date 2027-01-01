@@ -223,7 +223,9 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
             final actions = MissionStep.computerActions(body).take(6).toList();
             final results = <Map<String, dynamic>>[];
             for (final a in actions) {
-              results.add(await _onLaptop(a));
+              final res = await _onLaptop(a);
+              results.add(res);
+              _noteWritten(a, res);
             }
             var v = MissionStep.verdict(
               prompt: task.prompt,
@@ -247,7 +249,9 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
               final more = MissionStep.computerActions(second).take(3).toList();
               for (final a in more) {
                 actions.add(a);
-                results.add(await _onLaptop(a));
+                final res = await _onLaptop(a);
+                results.add(res);
+                _noteWritten(a, res);
               }
               var again = MissionStep.verdict(
                 prompt: task.prompt,
@@ -353,6 +357,22 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
 
   bool _allowAll = false;
   final List<String> _activity = [];
+
+  // What the mission actually left on the laptop, so "6 of 6" is a list of files the owner can open
+  // instead of a number he has to take on trust.
+  final List<({String path, String proof})> _written = [];
+
+  void _noteWritten(Map<String, dynamic> action, Map<String, dynamic> result) {
+    final t = action['type'];
+    if (t != 'write_file' && t != 'write_files') return;
+    if ((result['error'] ?? '').toString().isNotEmpty) return;
+    final path = MissionStep.savedPath(result, (action['path'] ?? '').toString());
+    if (path.isEmpty) return;
+    final size = result['size'] is int ? '${result['size']} bytes' : 'size not reported';
+    final proof = '$path · $size';
+    if (_written.any((w) => w.path == path)) return;
+    if (mounted) setState(() => _written.add((path: path, proof: proof)));
+  }
 
   String _describe(Map<String, dynamic> a) {
     final type = (a['type'] ?? 'computer').toString();
@@ -654,6 +674,35 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
         visionSection(context, 'Mission progress',
             note: summary == null ? null : summary.text,
             children: [
+              if (_written.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [
+                      Expanded(
+                        child: Text('Files this mission left on the laptop (${_written.length})',
+                            style: Theme.of(context).textTheme.labelSmall),
+                      ),
+                      TextButton.icon(
+                        onPressed: running ? null : () => _onLaptop({'type': 'reveal', 'path': '.'}),
+                        icon: const Icon(Icons.folder_open, size: 16),
+                        label: const Text('Folder'),
+                      ),
+                    ]),
+                    for (final w in _written)
+                      InkWell(
+                        onTap: running ? null : () => _onLaptop({'type': 'open_file', 'path': w.path}),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Text(w.proof,
+                              style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
+                    Text('Tap a file to open it on the laptop.', style: Theme.of(context).textTheme.bodySmall),
+                  ]),
+                ),
               if (_activity.isNotEmpty)
                 Container(
                   margin: const EdgeInsets.only(bottom: 6),

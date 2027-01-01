@@ -416,4 +416,11 @@ Write complete integrated spec combining all five documents into specs/shorter-u
   h.t('a block with an unescaped quote still yields the file', q.length == 1 && '${q.first['content']}'.contains('stop'), q.isEmpty ? 'none' : '${q.first['content']}');
   h.t('rubbish is still not an action', MissionStep.computerActions('```computer\nnot json at all\n```').isEmpty);
   h.t('a reply with no block has nothing to read', MissionStep.computerActions('just words').isEmpty);
+
+  h.group('Evidence: a report the laptop can actually accept');
+  final long = 'x' * 40000;
+  final kept = MissionStep.documentFrom(long);
+  h.t('a huge report is cut before it is sent', kept.length < 12500, '${kept.length}');
+  h.t('the cut is admitted in the file', kept.contains('cut at'));
+  h.t('a short report is left alone', MissionStep.documentFrom('# Spec\n- one') == '# Spec\n- one');
 }

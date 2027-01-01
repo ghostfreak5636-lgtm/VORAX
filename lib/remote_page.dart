@@ -25,7 +25,6 @@ class _RemotePageState extends State<RemotePage> {
   Uint8List? shot;
   double screenW = 0, screenH = 0;
   final typed = TextEditingController();
-  final command = TextEditingController();
   final opened = TextEditingController();
   final scroll = ScrollController();
 
@@ -38,7 +37,6 @@ class _RemotePageState extends State<RemotePage> {
   @override
   void dispose() {
     typed.dispose();
-    command.dispose();
     opened.dispose();
     scroll.dispose();
     super.dispose();
@@ -168,15 +166,8 @@ class _RemotePageState extends State<RemotePage> {
   Future<void> _open() async {
     final t = opened.text.trim();
     if (t.isEmpty) return;
-    await _run({'type': 'open', 'target': t}, 'open $t');
+    await _run({'type': 'open_file', 'path': t}, 'open ${t}');
     opened.clear();
-  }
-
-  Future<void> _exec() async {
-    final t = command.text.trim();
-    if (t.isEmpty) return;
-    await _run({'type': 'run', 'command': t}, 'run "$t"');
-    command.clear();
   }
 
   @override
@@ -248,28 +239,39 @@ class _RemotePageState extends State<RemotePage> {
             ActionChip(label: const Text('alt+tab'), onPressed: busy ? null : () => _key('', combo: const ['alt', 'tab'])),
           ]),
           const SizedBox(height: 8),
+          // The helper only opens the programs on its list and only runs the commands on its list, so a
+          // free text box here would just be a machine for producing 400s. Show the real list instead.
+          Align(alignment: Alignment.centerLeft, child: Text('Open on the laptop', style: Theme.of(context).textTheme.labelSmall)),
+          const SizedBox(height: 4),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final app in const ['notepad', 'calculator', 'paint', 'explorer', 'task manager', 'chrome', 'edge', 'obs'])
+              ActionChip(
+                label: Text(app),
+                onPressed: busy ? null : () => _run({'type': 'open', 'target': app}, 'open $app'),
+              ),
+          ]),
+          const SizedBox(height: 10),
+          Align(alignment: Alignment.centerLeft, child: Text('Run on the laptop', style: Theme.of(context).textTheme.labelSmall)),
+          const SizedBox(height: 4),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final cmd in const ['hostname', 'whoami', 'ipconfig', 'tasklist', 'systeminfo'])
+              ActionChip(
+                label: Text(cmd),
+                onPressed: busy ? null : () => _run({'type': 'run', 'command': cmd}, 'run $cmd'),
+              ),
+          ]),
+          const SizedBox(height: 10),
           Row(children: [
             Expanded(
               child: TextField(
                 controller: opened,
-                decoration: const InputDecoration(labelText: 'Open a program, file or folder', isDense: true, border: OutlineInputBorder()),
+                decoration: const InputDecoration(
+                    labelText: 'Write or open a file in VisionWork', isDense: true, border: OutlineInputBorder()),
                 onSubmitted: (_) => _open(),
               ),
             ),
             const SizedBox(width: 6),
-            FilledButton(onPressed: busy ? null : _open, child: const Text('Open')),
-          ]),
-          const SizedBox(height: 8),
-          Row(children: [
-            Expanded(
-              child: TextField(
-                controller: command,
-                decoration: const InputDecoration(labelText: 'Run a command (shows a window)', isDense: true, border: OutlineInputBorder()),
-                onSubmitted: (_) => _exec(),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilledButton(onPressed: busy ? null : _exec, child: const Text('Run')),
+            FilledButton(onPressed: busy ? null : _open, child: const Text('Open file')),
           ]),
           const SizedBox(height: 12),
           Text(

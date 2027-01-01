@@ -182,13 +182,21 @@ class MissionStep {
 
   // The document the agent wrote, ready to be filed: its report without the eight headings'
   // scaffolding when a Deliverable section exists, otherwise the reply as it stands.
+  // A helper refuses a request body over about 20 KB, so evidence is capped here: a report that
+  // cannot be written is not evidence of anything.
+  static const evidenceChars = 12000;
+
   static String documentFrom(String report) {
     final clean = stripBlocks(report);
     final m = RegExp(r'^[#>*\-\s]*(?:deliverable|document|output|content)[^:]*:\s*([\s\S]*)$',
             caseSensitive: false, multiLine: true)
         .firstMatch(clean);
     final body = m == null ? clean : m.group(1)!.trim();
-    return body.trim().isEmpty ? clean.trim() : body;
+    final out = body.trim().isEmpty ? clean.trim() : body;
+    return out.length <= evidenceChars
+        ? out
+        : '${out.substring(0, evidenceChars)}\n\n[cut at $evidenceChars characters: the laptop refuses a '
+            'single request over about 20 KB]';
   }
 
   // What the laptop answered, in one line per action.
