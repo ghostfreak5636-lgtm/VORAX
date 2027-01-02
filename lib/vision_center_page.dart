@@ -74,7 +74,10 @@ const _plannerPrompt = '''You are the planner of a mission. Break the goal into 
 Every task must be doable by one agent with the tools it already has, and must say what "done" means.
 Reply with JSON only, no prose, in this shape:
 {"tasks":[{"id":"t1","title":"short name","task":"what the agent must do and how it proves it","agent":"JARVIS","depends_on":[]}]}
-"agent" must be one of the available agents. Use "depends_on" only when a task really needs the output of another.''';
+"agent" must be one of the available agents. Use "depends_on" only when a task really needs the output of another.
+If the goal asks for something to use or sell (an app, a game, a website, a tool, a bot), the tasks must write
+that product's own files with write_files: source files, a project file, assets. Notes are not the product. One
+task may write a README.md, and the last task must run, build or open the thing so the owner can see it.''';
 
 const _reportContract = '''Do the task and report back using exactly these eight headings, one per line. If a heading has nothing in it, write "none".
 Assigned task:
@@ -159,13 +162,17 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     }
   }
 
-  List<Check> get checks => MissionPreflight.check(
-        engine: engineOk,
-        agents: registered,
-        chosen: selected.toList(),
-        laptop: laptop,
-        engineError: engineError,
-      );
+  List<Check> get checks => [
+        ...MissionPreflight.check(
+          engine: engineOk,
+          agents: registered,
+          chosen: selected.toList(),
+          laptop: laptop,
+          engineError: engineError,
+        ),
+        if (plan != null)
+          MissionPreflight.deliverables(goalCtl.text.trim(), [for (final t in plan!.tasks) '${t.title} ${t.prompt}']),
+      ];
 
   List<String> get workerChoices => registered.isEmpty ? missionWorkers : registered;
 

@@ -50,4 +50,27 @@ Future<void> run(Harness h) async {
   h.group('Preflight: an empty checklist');
   h.t('no checks means no summary', MissionPreflight.summary(const []).isEmpty);
   h.t('and nothing to stop', MissionPreflight.canRun(const []));
+
+  h.group('Deliverable: notes are not a product');
+  const goal = 'build me a video app I can sell';
+  final notesOnly = MissionPreflight.deliverables(goal, [
+    'write specs/shorter-uploader.md',
+    'review threts into intel/auto-short/ultron.md',
+  ]);
+  h.t('a plan of documents stops a build goal', notesOnly.isStop, notesOnly.detail);
+  h.t('it names the notes it found', notesOnly.detail.contains('.md'), notesOnly.detail);
+  h.t('it says what a product file is', notesOnly.detail.contains('product'), notesOnly.detail);
+  final real = MissionPreflight.deliverables(goal, [
+    'write app/main.dart and app/pubspec.json',
+    'run the app so the owner sees it',
+  ]);
+  h.t('a plan with code passes', !real.isStop, real.detail);
+  h.t('it says which files', real.detail.contains('.dart'), real.detail);
+  final thinking = MissionPreflight.deliverables('compare three routers for me', ['write notes.md']);
+  h.t('a thinking goal may write notes', !thinking.isStop, thinking.detail);
+  final roblox = MissionPreflight.deliverables('make a roblox game that earns robux', [
+    'write Game/default.project.json and Game/src/Main.server.lua',
+    'rojo_build into Game/Game.rbxlx',
+  ]);
+  h.t('a roblox plan counts as a product', !roblox.isStop, roblox.detail);
 }
