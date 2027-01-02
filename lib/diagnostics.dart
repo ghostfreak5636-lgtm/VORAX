@@ -2,6 +2,7 @@
 // The owner can only send photos of dialogs. This runs the same checks the app depends on and
 // prints one report he can copy in a single tap.
 import 'helper_client.dart';
+import 'helper_sessions.dart';
 
 // A check either passed, failed, or is a note: something this helper cannot do, which is a fact
 // about its age rather than a fault to chase. Notes keep the report honest in both directions.
@@ -54,10 +55,14 @@ class Diagnostics {
       out.add(CheckResult('capabilities', false, e.message));
     }
 
+    // Leased, never kept: a diagnostics run used to leave a session open on the laptop until the
+    // helper's eight seats were gone and every later check failed with 429.
     String? session;
     try {
-      session = (await client.createSession('vision-diagnostics')).id;
-      out.add(CheckResult('can start a session', true, session));
+      final freed = await HelperSessions.tidy(client);
+      session = (await HelperSessions.acquire(client, 'vision-diagnostics')).id;
+      out.add(CheckResult('can start a session', true,
+          freed > 0 ? '$session (closed $freed session(s) nothing was using)' : session));
     } on HelperException catch (e) {
       out.add(CheckResult('can start a session', false, e.message));
     }
@@ -112,6 +117,7 @@ class Diagnostics {
           ? const CheckResult.note('reports the laptop resources', 'this helper is older than the app and has no resources report')
           : CheckResult('reports the laptop resources', false, e.message));
     }
+    if (session != null) await HelperSessions.release(client, session);
     return out;
   }
 

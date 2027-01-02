@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import 'helper_client.dart';
+import 'helper_sessions.dart';
 import 'helper_store.dart';
 
 // LAPTOP REMOTE: the laptop screen in the phone, and the phone in the laptop.
@@ -36,6 +37,10 @@ class _RemotePageState extends State<RemotePage> {
 
   @override
   void dispose() {
+    // Give the seat back: the laptop only has eight and leaves the remote screen more than once.
+    final c = client;
+    final id = session;
+    if (c != null && id.isNotEmpty) unawaited(HelperSessions.release(c, id));
     typed.dispose();
     opened.dispose();
     scroll.dispose();
@@ -50,7 +55,7 @@ class _RemotePageState extends State<RemotePage> {
     }
     final c = HelperClient(Uri.parse(link.address), link.key);
     try {
-      final s = await c.createSession('vision-remote');
+      final s = await HelperSessions.acquire(c, 'vision-remote');
       if (!mounted) return;
       setState(() {
         client = c;

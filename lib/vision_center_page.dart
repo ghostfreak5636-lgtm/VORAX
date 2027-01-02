@@ -8,6 +8,8 @@ import 'agent_registry.dart';
 import 'agent_runner.dart';
 import 'agent_transport.dart';
 import 'audit.dart';
+import 'helper_client.dart';
+import 'helper_sessions.dart';
 import 'helper_store.dart';
 import 'laptop_bridge.dart';
 import 'mission_engine.dart';
@@ -456,7 +458,19 @@ class _MissionTabState extends State<MissionTab> with AutomaticKeepAliveClientMi
     } catch (err) {
       if (mounted) setState(() => error = 'Mission stopped: $err');
     } finally {
+      // The legacy /request route opens a session per action on the helper, and it only has eight.
+      // A finished mission is the moment to hand them all back, so the next run does not meet 429.
+      unawaited(_freeSeats());
       if (mounted) setState(() => running = false);
+    }
+  }
+
+  Future<void> _freeSeats() async {
+    final link = await HelperStore.load();
+    if (link == null) return;
+    final freed = await HelperSessions.tidy(HelperClient(Uri.parse(link.address), link.key));
+    if (freed > 0 && mounted) {
+      setState(() => _activity.add('closed $freed laptop session(s) the mission left open'));
     }
   }
 

@@ -19,6 +19,8 @@ REQUESTS = {}
 LOCK = threading.Lock()
 KEY = "test-helper-key-0000"
 LEGACY = False
+SESSION_LIMIT = 0
+OPEN_SESSIONS = []
 APPROVED = True
 NO_PROOF = False  # an old helper: says saved, never says size or hash
 LIE = False       # a bad helper: says saved and writes nothing
@@ -128,9 +130,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "cpu_percent": 3, "memory_percent": 20,
                                     "disk_free_gb": 40, "work_folder": WORK})
         if p == "/sessions":
-            return self._send(200, {"ok": True, "sessions": [{"session_id": "s1", "agent": "vision",
-                                                             "status": "active", "pending": 0}],
-                                    "max_sessions": 4})
+            with LOCK:
+                open_now = [{"session_id": sid, "agent": "vision", "status": "active", "pending": 0}
+                            for sid in OPEN_SESSIONS]
+            return self._send(200, {"ok": True, "sessions": open_now,
+                                    "max_sessions": SESSION_LIMIT or 4})
         if p.startswith("/sessions/"):
             parts = p.strip("/").split("/")
             if len(parts) == 4 and parts[2] == "result":
@@ -150,6 +154,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "status": r["status"], "result": r["result"]})
         return self._send(404, {"error": "no such route"})
 
+    def do_DELETE(self):
+        p = self.path.split("?", 1)[0]
+        if not self._authed():
+            return self._send(401, {"error": "wrong or missing key"})
+        parts = p.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "sessions":
+            with LOCK:
+                if parts[1] in OPEN_SESSIONS:
+                    OPEN_SESSIONS.remove(parts[1])
+            return self._send(200, {"ok": True, "status": "closed"})
+        return self._send(404, {"error": "no such route"})
+
     def do_POST(self):
         # The body is always read, even when the route ignores it: an unread body makes the next
         # request on this connection read garbage and the client sees a broken pipe.
@@ -160,7 +176,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "wrong or missing key"})
         parts = p.strip("/").split("/")
         if p == "/sessions":
-            return self._send(200, {"ok": True, "session_id": "s1", "agent": "vision",
+            with LOCK:
+                if SESSION_LIMIT and len(OPEN_SESSIONS) >= SESSION_LIMIT:
+                    return self._send(429, {"error": "session limit reached"})
+                sid = "s%d" % (len(OPEN_SESSIONS) + 1)
+                OPEN_SESSIONS.append(sid)
+            return self._send(200, {"ok": True, "session_id": sid, "agent": "vision",
                                      "status": "active", "cursor_id": "c1", "pending": 0})
         if len(parts) == 3 and parts[0] == "sessions" and parts[2] == "request":
             if not parts[1]:
@@ -221,18 +242,21 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global LEGACY, APPROVED, NO_PROOF, LIE
+    global LEGACY, APPROVED, NO_PROOF, LIE, SESSION_LIMIT
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--legacy", action="store_true", help="behave like a helper from before reveal")
     ap.add_argument("--require-approval", action="store_true")
     ap.add_argument("--no-proof", action="store_true", help="an old helper: saved, but no size or hash")
     ap.add_argument("--lie", action="store_true", help="a bad helper: says saved and writes nothing")
+    ap.add_argument("--session-limit", type=int, default=0,
+                    help="answer 429 once this many sessions are open, like the owner's laptop")
     a = ap.parse_args()
     LEGACY = a.legacy
     APPROVED = not a.require_approval
     NO_PROOF = a.no_proof
     LIE = a.lie
+    SESSION_LIMIT = a.session_limit
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(json.dumps({"port": srv.server_address[1], "key": KEY, "work": WORK}), flush=True)
     srv.serve_forever()

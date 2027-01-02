@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'audit.dart';
 import 'helper_client.dart';
+import 'helper_sessions.dart';
 import 'diagnostics.dart';
 import 'network_diagnosis.dart';
 import 'helper_store.dart';
@@ -259,6 +260,24 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
     }
   }
 
+  // The laptop allows eight sessions and keeps them. The owner should be able to take them back
+  // without reinstalling anything, so this button exists and says how many it closed.
+  Future<void> _closeAll() async {
+    final c = client;
+    if (c == null) return;
+    try {
+      final freed = await HelperSessions.tidy(c);
+      await _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(freed == 0 ? 'Nothing to close: every session is in use.' : 'Closed $freed session(s).'),
+        ));
+      }
+    } on HelperException catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    }
+  }
+
   Future<void> _close(HelperSession s) async {
     final c = client;
     if (c == null) return;
@@ -471,7 +490,10 @@ class _LaptopTabState extends State<LaptopTab> with AutomaticKeepAliveClientMixi
             visionLine(context, 'Disk', (resources!['disk'] as Map?)?['free_mb'] == null ? 'not reported' : '${(resources!['disk'] as Map)['free_mb']} MB free'),
             visionLine(context, 'Waiting actions', '${resources!['pending_requests'] ?? 0}'),
           ]),
-        visionSection(context, 'Agent sessions', note: 'Each agent gets its own session and cursor id. The Windows desktop itself is shared, so mouse and keyboard actions take turns.', trailing: IconButton(icon: const Icon(Icons.add), onPressed: _newSession), children: [
+        visionSection(context, 'Agent sessions', note: 'Each agent gets its own session and cursor id. The Windows desktop itself is shared, so mouse and keyboard actions take turns.', trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(tooltip: 'Close every session nothing is using', icon: const Icon(Icons.layers_clear), onPressed: _closeAll),
+          IconButton(tooltip: 'New agent session', icon: const Icon(Icons.add), onPressed: _newSession),
+        ]), children: [
           if (sessions.isEmpty) visionEmpty(context, 'No sessions open.'),
           for (final s in sessions)
             ListTile(

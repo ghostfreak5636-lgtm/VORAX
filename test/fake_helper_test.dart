@@ -20,7 +20,7 @@ class FakeHelper {
 
   FakeHelper(this.process, this.port, this.key, this.work);
 
-  static Future<FakeHelper> start({bool legacy = false, bool noProof = false, bool lie = false}) async {
+  static Future<FakeHelper> start({bool legacy = false, bool noProof = false, bool lie = false, int sessionLimit = 0}) async {
     final p = await Process.start('python3', [
       'Tools/fake_helper.py',
       '--port',
@@ -28,6 +28,7 @@ class FakeHelper {
       if (legacy) '--legacy',
       if (noProof) '--no-proof',
       if (lie) '--lie',
+      if (sessionLimit > 0) ...['--session-limit', '$sessionLimit'],
     ]);
     final line = await p.stdout.transform(utf8.decoder).transform(const LineSplitter()).first
         .timeout(const Duration(seconds: 10));
@@ -228,5 +229,26 @@ void main() {
       c.dispose();
       await old.stop();
     }
+  });
+
+  // His diagnostics: "can start a session: /sessions answered HTTP 429: session limit reached".
+  // The app opened a session for every run and never closed one, so the laptop's eight seats were
+  // gone and the next check failed for a reason that had nothing to do with the check.
+  test('diagnostics gives its session back, so a full laptop still passes', () async {
+    final helper = await FakeHelper.start(sessionLimit: 2);
+    addTearDown(helper.stop);
+    final client = HelperClient(helper.base, helper.key);
+    final first = await Diagnostics.helperChecks(client);
+    final second = await Diagnostics.helperChecks(client);
+    final third = await Diagnostics.helperChecks(client);
+    for (final run in [first, second, third]) {
+      final session = run.where((c) => c.name == 'can start a session').first;
+      expect(session.ok, isTrue, reason: session.detail);
+      final bad = run.where((c) => c.kind == CheckKind.fail).toList();
+      expect(bad, isEmpty, reason: bad.map((c) => '${c.name}: ${c.detail}').join('\n'));
+    }
+    // And the laptop is left as clean as it was found.
+    final open = await client.sessions();
+    expect(open.length, lessThanOrEqualTo(1), reason: '${open.length} sessions left open');
   });
 }
