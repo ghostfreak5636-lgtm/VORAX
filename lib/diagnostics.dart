@@ -62,7 +62,7 @@ class Diagnostics {
       final freed = await HelperSessions.tidy(client);
       session = (await HelperSessions.acquire(client, 'vision-diagnostics')).id;
       out.add(CheckResult('can start a session', true,
-          freed > 0 ? '$session (closed $freed session(s) nothing was using)' : session));
+          freed > 0 ? '${session ?? ''} (closed $freed session(s) nothing was using)' : (session ?? '')));
     } on HelperException catch (e) {
       out.add(CheckResult('can start a session', false, e.message));
     }
